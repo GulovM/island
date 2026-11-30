@@ -35,12 +35,17 @@ const SAVER: usize = 9;
 /// Перенесена со «Статистики»: там широкая карточка раздвигала сетку до 12 колонок.
 const BATTERY: usize = 10;
 const DND: usize = 11;
+/// Пипетка цвета: плитка запускает выбор цвета на экране (сам выбор — в `tools`).
+const PICKER: usize = 12;
 
 /// Высота формы ввода пароля и минимально желаемая высота при расширении очень низкого острова.
 const LIST_H: f32 = 116.0;
 /// Минимальная высота адаптируемого списка устройств (шапка + строка + полоса прокрутки),
 /// при которой остров не удлиняется ради оверлея.
 const MIN_LIST_H: f32 = 48.0;
+/// Микшер в списке «Аудио»: высота заголовка «ПРИЛОЖЕНИЯ» и строки программы.
+const MIX_HEAD: f32 = 20.0;
+const MIX_ROW: f32 = 24.0;
 
 /// Плитки: значок (1×1), компактная и широкие плитки с подписью.
 static TILE: [Size; 4] = [sz(1, 1), sz(2, 1), sz(3, 1), sz(4, 1)];
@@ -76,6 +81,7 @@ pub static SPEC: TabSpec = TabSpec {
         Spec { key: "saver", title: "Энергосбережение", sizes: &TILE, size: 1, col: 0, row: HIDDEN },
         Spec { key: "battery", title: "Батарея", sizes: &BATTERY_SIZES, size: 0, col: 0, row: HIDDEN },
         Spec { key: "dnd", title: "Не беспокоить", sizes: &TILE, size: 1, col: 0, row: HIDDEN },
+        Spec { key: "picker", title: "Пипетка", sizes: &TILE, size: 1, col: 0, row: HIDDEN },
     ],
 };
 
@@ -220,6 +226,10 @@ pub struct Controls {
     shown: Option<ListKind>,
     list_t: Fade,
     battery: BatteryState,
+    /// Микшер под устройствами вывода в списке «Аудио»: громкость программ.
+    apps: Vec<bg::AppVol>,
+    /// Программа, чей ползунок только что тянули: до этого момента её громкость из снимка не берём.
+    app_hold: Option<(String, Instant)>,
 }
 
 impl Controls {
@@ -276,6 +286,7 @@ impl Controls {
         } else {
             self.open = Some(kind);
             self.list = bg::list(kind);
+            self.apps = if kind == ListKind::Audio { bg::mixer_apps() } else { Vec::new() };
             self.open_ticks = 0;
             bg::send(Cmd::List(kind));
         }
@@ -371,8 +382,26 @@ impl Controls {
         self.audio = s.audio;
         if let Some(kind) = self.open {
             self.list = bg::list(kind);
+            if kind == ListKind::Audio {
+                self.sync_apps(bg::mixer_apps());
+            }
         }
         true
+    }
+
+    /// Берёт свежий список микшера, сохраняя значение ползунка, который пользователь только что тянул.
+    fn sync_apps(&mut self, mut incoming: Vec<bg::AppVol>) {
+        if let Some((key, until)) = &self.app_hold {
+            if Instant::now() < *until {
+                if let (Some(old), Some(new)) = (self.apps.iter().find(|a| &a.key == key), incoming.iter_mut().find(|a| &a.key == key)) {
+                    new.volume = old.volume;
+                    new.muted = old.muted;
+                }
+            } else {
+                self.app_hold = None;
+            }
+        }
+        self.apps = incoming;
     }
 
     fn sync_radio(dst: &mut bool, incoming: Option<bool>, hold: &mut Option<(bool, Instant)>) {
@@ -639,6 +668,14 @@ impl Controls {
                 self.media_card(ui, cv, r, it.size, &device);
             }
             BATTERY => self.battery_card(cv, r, it.size),
+            PICKER => {
+                let mut off = false;
+                let hit = ui.tile_wide(cv, id(CONTROLS, 8), r, icon::COLOR, "Пипетка", "#RRGGBB", &mut off, Chevron::None, hue(SysColor::Teal, cv.accent));
+                if hit.toggled || hit.chevron {
+                    // Остров свернётся, а цвет под курсором покажет тост; клик копирует его.
+                    crate::tools::request_picker();
+                }
+            }
             _ => {}
         }
     }
@@ -743,7 +780,8 @@ impl Controls {
         let view = Rect::new(r.x + 5.0, r.y + 21.0, (r.w - 10.0).max(0.0), (r.h - 25.0).max(0.0));
         let items = self.list.clone();
         let sid = id(CONTROLS, 41);
-        let off = ui.scroll_begin(cv, sid, view, items.len() as f32 * ROW);
+        let mixer_h = if kind == ListKind::Audio && !self.apps.is_empty() { MIX_HEAD + self.apps.len() as f32 * MIX_ROW } else { 0.0 };
+        let off = ui.scroll_begin(cv, sid, view, items.len() as f32 * ROW + mixer_h);
         let mut chosen = None;
         for (i, it) in items.iter().enumerate() {
             let y = view.y + i as f32 * ROW - off;
@@ -766,6 +804,9 @@ impl Controls {
             if ui.row_compact_tinted(cv, id(CONTROLS, 100 + i as u32), row, lead, true, &it.name, &it.sub, 4.0, it.active, false, Some(tint)) {
                 chosen = Some(i);
             }
+        }
+        if mixer_h > 0.0 {
+            self.mixer(ui, cv, view, view.y + items.len() as f32 * ROW - off);
         }
         ui.scroll_end(cv, sid);
         if items.is_empty() && view.h > 4.0 {
@@ -819,6 +860,63 @@ impl Controls {
                         bg::send(Cmd::BtAudio(it.extra.clone(), !it.active));
                     }
                 }
+            }
+        }
+    }
+
+    /// Микшер под устройствами вывода: заголовок «ПРИЛОЖЕНИЯ» и по строке на программу
+    /// (иконка, название, ползунок громкости, кнопка звука). `top` — где начинается заголовок.
+    unsafe fn mixer(&mut self, ui: &mut Ui, cv: &Canvas, view: Rect, top: f32) {
+        let f = &cv.g.fonts;
+        if top + MIX_HEAD > view.y && top < view.bottom() {
+            cv.text("ПРИЛОЖЕНИЯ", Rect::new(view.x + 6.0, top + 3.0, view.w - 12.0, 14.0), &f.caps, dim());
+        }
+        let apps = self.apps.clone();
+        for (i, app) in apps.iter().enumerate() {
+            let y = top + MIX_HEAD + i as f32 * MIX_ROW;
+            if y + MIX_ROW < view.y || y > view.bottom() {
+                continue;
+            }
+            let row = Rect::new(view.x, y, view.w - 4.0, MIX_ROW - 2.0);
+            let tile = Rect::new(row.x + 6.0, row.cy() - 8.5, 17.0, 17.0);
+            let bmp = app.icon.as_ref().and_then(|px| {
+                use std::hash::{Hash, Hasher};
+                let mut hs = std::collections::hash_map::DefaultHasher::new();
+                app.key.hash(&mut hs);
+                let key = (0x4Du64 << 56) | (hs.finish() >> 8);
+                ui.cache.get(&cv.g.dc, key, crate::icons::SIZE_PX, crate::icons::SIZE_PX, || px.to_vec())
+            });
+            match bmp {
+                Some(b) => cv.bitmap(&b, tile, if app.muted { 0.5 } else { 1.0 }),
+                None => {
+                    let tint = hue(SysColor::Pink, cv.accent);
+                    cv.rr(tile, 4.5, tint);
+                    cv.symbol(icon::SPEAKER, tile, 13.0, on_color(tint));
+                }
+            }
+            let name_w = (row.w * 0.34).clamp(60.0, 150.0);
+            let name_c = if app.muted { dim() } else { txt() };
+            cv.text_styled(&app.name, Rect::new(tile.right() + 8.0, row.y, name_w, row.h), &f.body, name_c, None);
+            let btn = Rect::new(row.right() - 26.0, row.cy() - 10.0, 22.0, 20.0);
+            let bar = Rect::new(tile.right() + 16.0 + name_w, row.cy() - 6.0, (btn.x - 12.0 - (tile.right() + 16.0 + name_w)).max(20.0), 12.0);
+            let mut v = if app.muted { 0.0 } else { app.volume };
+            if ui.slider_thin(cv, id(CONTROLS, 300 + i as u32), bar, &mut v) {
+                self.app_hold = Some((app.key.clone(), Instant::now() + HOLD));
+                if let Some(a) = self.apps.iter_mut().find(|a| a.key == app.key) {
+                    a.volume = v;
+                    a.muted = false;
+                }
+                bg::send(Cmd::AppVolume(app.key.clone(), v));
+            }
+            let glyph = if app.muted || app.volume < 0.01 { icon::MUTE } else { icon::VOLUME2 };
+            let tip = if app.muted { "Включить звук" } else { "Выключить звук" };
+            if ui.icon_button_tinted(cv, id(CONTROLS, 500 + i as u32), btn, glyph, app.muted, hue(SysColor::Red, cv.accent), tip) {
+                let muted = !app.muted;
+                self.app_hold = Some((app.key.clone(), Instant::now() + HOLD));
+                if let Some(a) = self.apps.iter_mut().find(|a| a.key == app.key) {
+                    a.muted = muted;
+                }
+                bg::send(Cmd::AppMute(app.key.clone(), muted));
             }
         }
     }

@@ -139,10 +139,7 @@ impl App {
     }
 
     fn toast_size(&self) -> (f32, f32) {
-        match self.live.display_toast() {
-            Some(live::Toast::Notice) => live::TOAST_NOTICE,
-            _ => live::TOAST,
-        }
+        self.live.display_toast().map_or(live::TOAST, |t| t.dims())
     }
 
     pub(crate) fn collapsed_target(&self) -> (f32, f32) {
@@ -310,6 +307,10 @@ impl App {
     }
 
     pub(crate) unsafe fn set_expanded(&mut self, expanded: bool) {
+        // Раскрытый остров должен принимать клики, а пипетка их съедает: выбор цвета отменяется.
+        if expanded && crate::tools::picker_active() {
+            self.stop_picker_hooks();
+        }
         if expanded && !self.expanded {
             self.capture_prev_fg();
             self.ensure_topmost(true);
@@ -1063,6 +1064,8 @@ impl App {
         item(CMD_RELOAD, MF_STRING, "Перечитать конфиг");
         item(CMD_AUTOSTART, if autostart { MF_STRING | MF_CHECKED } else { MF_STRING }, "Автозапуск");
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        item(CMD_PICKER, MF_STRING, "Пипетка цвета");
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         item(CMD_EXIT, MF_STRING, "Выход");
 
         let mut p = POINT::default();
@@ -1094,6 +1097,11 @@ impl App {
                 PostQuitMessage(0);
                 false
             }
+            // Меню ещё закрывается: пипетка включится следующим сообщением, когда фокус вернётся.
+            CMD_PICKER => {
+                crate::tools::request_picker();
+                false
+            }
             _ => false,
         }
     }
@@ -1110,12 +1118,17 @@ impl App {
     pub(crate) unsafe fn register_hotkey(&mut self) {
         let _ = UnregisterHotKey(Some(self.hwnd), HOTKEY_ID);
         let _ = UnregisterHotKey(Some(self.hwnd), QUICK_HOTKEY_ID);
+        let _ = UnregisterHotKey(Some(self.hwnd), crate::tools::PICKER_HOTKEY_ID);
         let apps = self.cfg.hotkey.clone();
         let quick = self.cfg.quick_hotkey.clone();
         self.register_hotkey_id(HOTKEY_ID, &apps);
         // Одно сочетание на два действия не занять: побеждает Apps.
         if !quick.eq_ignore_ascii_case(&apps) {
             self.register_hotkey_id(QUICK_HOTKEY_ID, &quick);
+        }
+        let picker = self.cfg.picker_hotkey.clone();
+        if !picker.eq_ignore_ascii_case(&apps) && !picker.eq_ignore_ascii_case(&quick) {
+            self.register_hotkey_id(crate::tools::PICKER_HOTKEY_ID, &picker);
         }
     }
 

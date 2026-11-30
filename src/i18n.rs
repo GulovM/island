@@ -467,6 +467,21 @@ const TABLE: &[(&str, &str)] = &[
     ("Всплывающие уведомления", "Popup notifications"),
     ("Требуется перезагрузка", "Restart required"),
     ("В Windows включён режим «Не беспокоить»", "Windows Do Not Disturb is active"),
+    // Микшер, скриншот, пипетка, наушники, курсы валют
+    ("Системные звуки", "System sounds"),
+    ("Включить звук", "Unmute"),
+    ("Выключить звук", "Mute"),
+    ("Скриншот", "Screenshot"),
+    ("Клик — взять · Esc", "Click to pick · Esc"),
+    ("Пипетка", "Color picker"),
+    ("Пипетка цвета", "Color picker"),
+    ("Превью скриншота", "Screenshot preview"),
+    ("Заряд наушников при подключении", "Headphone battery on connect"),
+    ("Курсы валют", "Exchange rates"),
+    ("КУРС НБТ", "NBT RATES"),
+    ("НБТ", "NBT"),
+    ("Нет таких валют", "No such currencies"),
+    ("Курс НБТ к сомони — открыть nbt.tj", "NBT rate to somoni — open nbt.tj"),
 ];
 
 #[cfg(test)]
@@ -567,6 +582,8 @@ mod tests {
             "Всплывающие уведомления",
             "Требуется перезагрузка",
             "В Windows включён режим «Не беспокоить»",
+            "Превью скриншота",
+            "Заряд наушников при подключении",
         ];
         let cyrillic = |s: &str| s.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c));
         for k in keys {

@@ -91,6 +91,10 @@ pub(crate) enum Ev {
     DropTimer,
     /// Внешнее системное перетаскивание (OLE DoDragDrop) началось или закончилось.
     ExtDrag(bool),
+    /// Сообщение пипетки (`tools::PICK_*`).
+    Pick(usize),
+    /// Пипетка открыта слишком долго — закрыть.
+    PickTimeout,
 }
 
 /// Вкладка ждёт сочетание для горячей клавиши: Alt+клавиша приходит как `WM_SYSKEYDOWN`, и её надо
@@ -230,6 +234,14 @@ pub(crate) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
         }
         WM_SHOT => {
             push(Ev::Shot);
+            LRESULT(0)
+        }
+        crate::tools::WM_PICK => {
+            push(Ev::Pick(wp.0));
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == crate::tools::PICK_TIMER => {
+            push(Ev::PickTimeout);
             LRESULT(0)
         }
         WM_EXT_DRAG => {

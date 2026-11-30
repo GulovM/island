@@ -69,7 +69,7 @@ impl DropMsg {
 }
 
 /// Итог броска по тому, что получилось добавить.
-fn result_msg(added: &tabs::clipboard::Added) -> DropMsg {
+pub(crate) fn result_msg(added: &tabs::clipboard::Added) -> DropMsg {
     match (added.new, added.existing, added.full) {
         (0, 0, true) => DropMsg::Full,
         (0, 0, false) => DropMsg::Unsupported,
@@ -92,7 +92,7 @@ impl App {
     }
 
     /// Итог броска остаётся на острове на секунду.
-    fn show_drop_result(&mut self, msg: DropMsg) {
+    pub(crate) fn show_drop_result(&mut self, msg: DropMsg) {
         self.set_drop_msg(Some(msg));
         // SAFETY: таймер этого окна.
         unsafe {

@@ -1,6 +1,6 @@
 # Privacy Policy — Kite Island
 
-Last updated: 2026-11-18
+Last updated: 2026-11-30
 
 Kite Island is a desktop program for Windows 10 and Windows 11 that shows a dynamic island at the top of the screen. It displays quick controls, notifications, calendar, weather, timer, system status and media playback. This policy explains which data the program uses, where it is stored, and how it is shared.
 
@@ -24,8 +24,9 @@ Contact: gulovmuhsin121@gmail.com
 | Weather services | City coordinates | To show the weather forecast |
 | GitHub | Request for the latest release at `api.github.com/repos/GulovM/island/releases/latest` (IP address, program version, and reading the release `body` changelog notes) | To check for program updates and display "What's new" release notes |
 | Speed test service | Test data transfer | To run the speed test you start yourself |
+| National Bank of Tajikistan (`nbt.tj`, optional) | Request for the public daily exchange-rate list (IP address and the date) | To show exchange rates in the Exchange rates widget, only while that widget is on the Today tab |
 
-On your computer, Kite Island also reads the media information (`SMTC` / audio meter) that Windows exposes for the current media session, Windows clipboard entries (text, links, images, and copied file paths via `CF_HDROP`) for the Clipboard tab, and, if you grant access in Windows, the Windows system notifications (`UserNotificationListener`) so you can view them in the Notification Center and popup capsules. Clipboard contents, notification contents, app rules (`notif_rules.txt`) and read state (`notif_read.txt`) stay strictly local on your device and are never sent over the network.
+On your computer, Kite Island also reads the media information (`SMTC` / audio meter) that Windows exposes for the current media session, Windows clipboard entries (text, links, images, and copied file paths via `CF_HDROP`) for the Clipboard tab, and, if you grant access in Windows, the Windows system notifications (`UserNotificationListener`) so you can view them in the Notification Center and popup capsules. Screenshots captured with `PrtSc` / `Win+Shift+S` are kept as one temporary PNG in `%TEMP%\Kite Island Screenshots` (replaced by the next screenshot) so the preview capsule can save or drag it; a copy goes to `Pictures\Screenshots` only when you press "Save" or pin it. The color picker reads the screen pixel under the cursor only while it is open. Clipboard contents, notification contents, app rules (`notif_rules.txt`) and read state (`notif_read.txt`) stay strictly local on your device and are never sent over the network.
 
 ## 3. How data is used
 

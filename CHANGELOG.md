@@ -4,6 +4,22 @@
 
 ## [Unreleased]
 
+### RU
+
+- Вкладка «Управление» → Аудио: в выпадающем списке под устройствами вывода появился микшер «Приложения» — ползунок громкости и кнопка звука для каждой программы, которая выводит звук, и для системных звуков.
+- Превью скриншота: после `PrtSc` или `Win+Shift+S` снимок показывается в капсуле под чёлкой с кнопками «Сохранить» (копия в «Изображения\Screenshots» и показ в Проводнике), «В быстрый доступ» и ×; миниатюру можно перетащить наружу, клик открывает снимок. Переключатель «Превью скриншота» в Настройках → Система, ключ `screenshot_preview`.
+- Пипетка цвета: пункт в меню трея, плитка «Пипетка» на вкладке «Управление» и ключ `picker_hotkey`. Тост показывает цвет под курсором, клик копирует `#RRGGBB` и добавляет его в историю буфера, `Esc` или правый клик отменяют выбор; через минуту пипетка закрывается сама.
+- Bluetooth-наушники: при подключении наушников или колонки, сообщающих заряд, показывается короткое уведомление с процентом, а в списке Bluetooth у подключённых устройств виден заряд. Переключатель «Заряд наушников при подключении», ключ `headset_battery`.
+- Вкладка «Сегодня» → «Курсы валют»: новый виджет с официальным курсом Нацбанка Таджикистана к сомони (одна валюта, список или три в ряд) и стрелкой изменения к прошлому дню; валюты — ключ `rates`, обновление не чаще раза в три часа и только пока виджет на экране.
+
+### EN
+
+- Controls → Audio: the dropdown now has an "Apps" mixer below the output devices — a volume slider and mute button for every program that plays sound, plus system sounds.
+- Screenshot preview: after `PrtSc` or `Win+Shift+S` the capture appears in a capsule under the notch with "Save" (a copy in "Pictures\Screenshots", revealed in Explorer), "Add to Quick Access" and ×; drag the thumbnail out or click it to open the image. Toggle "Screenshot preview" in Settings → System, key `screenshot_preview`.
+- Color picker: tray menu item, a "Color picker" tile on the Controls tab and the `picker_hotkey` key. A toast shows the color under the cursor; clicking copies `#RRGGBB` and adds it to clipboard history, `Esc` or right-click cancels; the picker closes itself after a minute.
+- Bluetooth headphones: connecting headphones or a speaker that reports its battery shows a short toast with the percentage, and connected devices show their battery in the Bluetooth list. Toggle "Headphone battery on connect", key `headset_battery`.
+- Today → Exchange rates: a new widget with the official National Bank of Tajikistan rate to the somoni (one currency, a list, or three in a row) and a day-over-day arrow; currencies via the `rates` key, refreshed at most every three hours and only while the widget is visible.
+
 ## [1.10.0] — 2026-11-23
 
 ### RU

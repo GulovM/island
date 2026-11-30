@@ -21,6 +21,8 @@ pub const MINI: (f32, f32) = (252.0, 36.0);
 pub const TOAST: (f32, f32) = (232.0, 36.0);
 /// Плавающая капсула-островок для всплывающего уведомления (приложение + текст).
 pub const TOAST_NOTICE: (f32, f32) = (316.0, 50.0);
+/// Капсула превью скриншота: миниатюра, подпись и кнопки «Сохранить», «В быстрый доступ», ×.
+pub const SHOT: (f32, f32) = (316.0, 62.0);
 /// Отступ плавающей капсулы уведомления от верхнего края экрана (логические пиксели).
 pub const CAPSULE_TOP_Y: f32 = 8.0;
 /// Заряд, ниже которого (и без питания от сети) показывается предупреждение.
@@ -386,6 +388,36 @@ pub enum Toast {
     Brightness { level: f32 },
     Charging { on: bool, percent: u8 },
     LowBattery(u8),
+    /// Превью только что снятого скриншота; картинка и путь лежат в `Live::shot`.
+    Shot,
+    /// Пипетка: цвет под курсором `0xRRGGBB`; `done` — цвет взят и скопирован.
+    Picker { rgb: u32, done: bool },
+    /// Подключились Bluetooth-наушники с известным зарядом; имя лежит в `Live::headset`.
+    Headset { percent: u8 },
+}
+
+/// Снимок экрана для капсулы превью: файл PNG (без шифрования — его можно перетащить наружу)
+/// и миниатюра BGRA.
+#[derive(Clone, Debug)]
+pub struct ShotPreview {
+    /// Ключ миниатюры в кэше битмапов (растёт с каждым снимком).
+    pub key: u64,
+    pub path: std::path::PathBuf,
+    pub w: u32,
+    pub h: u32,
+    pub tw: u32,
+    pub th: u32,
+    pub thumb: std::sync::Arc<Vec<u8>>,
+}
+
+/// Что под курсором на капсуле превью скриншота.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShotHit {
+    Thumb,
+    Save,
+    Pin,
+    Close,
+    Body,
 }
 
 impl Toast {
@@ -398,12 +430,12 @@ impl Toast {
     /// Уведомление, при наведении на которое свёрнутый остров не должен раскрываться,
     /// чтобы пользователь успел нажать × или перейти в приложение.
     pub fn blocks_hover_expand(&self) -> bool {
-        matches!(self, Toast::Timer | Toast::Event | Toast::Notice)
+        matches!(self, Toast::Timer | Toast::Event | Toast::Notice | Toast::Shot | Toast::Picker { .. })
     }
 
     /// Уведомление, которое должно показаться даже если чёлка свёрнута в полоску.
     pub fn emerges_from_strip(&self) -> bool {
-        matches!(self, Toast::Timer | Toast::Event | Toast::Notice)
+        matches!(self, Toast::Timer | Toast::Event | Toast::Notice | Toast::Shot | Toast::Picker { .. })
     }
 
     /// Нужно ли передавать клавиатурный фокус острову (только для сигнала таймера).
@@ -418,7 +450,16 @@ impl Toast {
 
     /// Показывается в виде отдельной плавающей капсулы-островка, отрываясь от верхней кромки.
     pub fn is_capsule(&self) -> bool {
-        matches!(self, Toast::Notice | Toast::Event)
+        matches!(self, Toast::Notice | Toast::Event | Toast::Shot)
+    }
+
+    /// Размер формы уведомления (логические пиксели, до расширения под ширину свёрнутого острова).
+    pub fn dims(&self) -> (f32, f32) {
+        match self {
+            Toast::Notice => TOAST_NOTICE,
+            Toast::Shot => SHOT,
+            _ => TOAST,
+        }
     }
 
     /// Сколько уведомление остаётся на экране.
@@ -431,8 +472,19 @@ impl Toast {
             Toast::Volume { .. } | Toast::Brightness { .. } => 1700,
             Toast::Charging { .. } => 3000,
             Toast::LowBattery(_) => 5000,
+            Toast::Shot => 7000,
+            // Пока пипетка ждёт клика, тост не гаснет сам (пипетку закрывает её собственный таймаут).
+            Toast::Picker { done: false, .. } => 60_000,
+            Toast::Picker { done: true, .. } => 1600,
+            Toast::Headset { .. } => 3500,
         })
     }
+}
+
+/// `0xRRGGBB` → цвет Direct2D.
+pub fn rgb_color(rgb: u32) -> D2D1_COLOR_F {
+    let ch = |shift: u32| ((rgb >> shift) & 0xFF) as f32 / 255.0;
+    D2D1_COLOR_F { r: ch(16), g: ch(8), b: ch(0), a: 1.0 }
 }
 
 /// Решает, нужно ли уведомление при изменении питания. Возвращает (уведомление, «низкий заряд уже
@@ -459,6 +511,10 @@ pub struct Live {
     event: Option<(String, String)>,
     /// Входящее системное уведомление для всплывающего баннера.
     notice: Option<PopupNotice>,
+    /// Последний скриншот для капсулы превью.
+    shot: Option<ShotPreview>,
+    /// Имя подключившихся наушников для `Toast::Headset`.
+    headset: Option<String>,
     mini_a: Spring,
     wave_a: Spring,
     /// Измеритель пиков системного аудио и сглаженная огибающая по каналам `[L, R]`.
@@ -491,6 +547,8 @@ impl Live {
             shown: None,
             event: None,
             notice: None,
+            shot: None,
+            headset: None,
             mini_a: Spring::unit(0.0, FADE_SPRING.0, FADE_SPRING.1),
             wave_a: Spring::unit(0.0, FADE_SPRING.0, FADE_SPRING.1),
             wave_meter: crate::bg::AudioMeter::new(),
@@ -669,6 +727,28 @@ impl Live {
     pub fn show_notice(&mut self, notice: PopupNotice) {
         self.notice = Some(notice);
         self.show(Toast::Notice);
+    }
+
+    /// Превью скриншота в плавающей капсуле.
+    pub fn show_shot(&mut self, shot: ShotPreview) {
+        self.shot = Some(shot);
+        self.show(Toast::Shot);
+    }
+
+    /// Данные активного превью скриншота (если сейчас показано `Toast::Shot`).
+    pub fn shot(&self) -> Option<&ShotPreview> {
+        matches!(self.toast, Some(Toast::Shot)).then_some(self.shot.as_ref()).flatten()
+    }
+
+    /// Подключились наушники `name` с зарядом `percent`.
+    pub fn show_headset(&mut self, name: String, percent: u8) {
+        self.headset = Some(name);
+        self.show(Toast::Headset { percent });
+    }
+
+    /// Сейчас идёт выбор цвета пипеткой (тост ещё не «Скопировано»).
+    pub fn picking(&self) -> bool {
+        matches!(self.toast, Some(Toast::Picker { done: false, .. }))
     }
 
     /// Показано заметное уведомление (окончание таймера, событие календаря): не раскрывается от наведения
@@ -930,6 +1010,67 @@ impl Live {
         Rect::new(r.right() - 32.0, r.cy() - 10.0, 20.0, 20.0)
     }
 
+    /// Миниатюра скриншота в капсуле `r`: по высоте капсулы с полями, ширина — по пропорциям снимка.
+    pub fn shot_thumb(r: Rect, tw: u32, th: u32) -> Rect {
+        let h = r.h - 14.0;
+        let w = (h * tw.max(1) as f32 / th.max(1) as f32).clamp(36.0, 88.0);
+        Rect::new(r.x + 9.0, r.cy() - h / 2.0, w, h)
+    }
+
+    /// Кнопки капсулы превью `[сохранить, в быстрый доступ, закрыть]`, прижатые к правому краю.
+    pub fn shot_buttons(r: Rect) -> [Rect; 3] {
+        let d = 26.0;
+        let close = Rect::new(r.right() - 14.0 - d, r.cy() - d / 2.0, d, d);
+        let pin = Rect::new(close.x - d - 4.0, close.y, d, d);
+        let save = Rect::new(pin.x - d - 4.0, close.y, d, d);
+        [save, pin, close]
+    }
+
+    /// Что на капсуле превью скриншота `r` под точкой `p` (логические пиксели).
+    pub fn shot_hit(&self, r: Rect, p: (f32, f32)) -> Option<ShotHit> {
+        let s = self.shot()?;
+        if !r.contains(p) {
+            return None;
+        }
+        let [save, pin, close] = Self::shot_buttons(r);
+        let near = |b: Rect| Rect::new(b.x - 2.0, b.y - 2.0, b.w + 4.0, b.h + 4.0).contains(p);
+        Some(if near(close) {
+            ShotHit::Close
+        } else if near(pin) {
+            ShotHit::Pin
+        } else if near(save) {
+            ShotHit::Save
+        } else if Self::shot_thumb(r, s.tw, s.th).contains(p) {
+            ShotHit::Thumb
+        } else {
+            ShotHit::Body
+        })
+    }
+
+    unsafe fn draw_shot(&self, ui: &mut Ui, cv: &Canvas, r: Rect, cursor: (f32, f32)) {
+        let Some(s) = &self.shot else { return };
+        let f = &cv.g.fonts;
+        let thumb = Self::shot_thumb(r, s.tw, s.th);
+        let px = s.thumb.clone();
+        if let Some(bmp) = ui.cache.get(&cv.g.dc, (0x53u64 << 56) | (s.key & 0x00FF_FFFF_FFFF_FFFF), s.tw, s.th, || px.as_ref().clone()) {
+            cv.bitmap(&bmp, thumb, 1.0);
+        }
+        let mut edge = WHITE;
+        edge.a = if thumb.contains(cursor) { 0.55 } else { 0.22 };
+        cv.rr_line(thumb, 5.0, edge, 1.0);
+        let [save, pin, close] = Self::shot_buttons(r);
+        let tx = thumb.right() + 10.0;
+        let text_w = (save.x - 6.0 - tx).max(20.0);
+        cv.text("Скриншот", Rect::new(tx, r.cy() - 16.0, text_w, 16.0), &f.body, collapsed_txt());
+        let size = format!("{} × {}", s.w, s.h);
+        cv.text_styled(&size, Rect::new(tx, r.cy() + 1.0, text_w, 14.0), &f.small, collapsed_dim(), None);
+        for (b, g) in [(save, icon::SAVE), (pin, icon::PIN), (close, icon::CLOSE)] {
+            let hot = Rect::new(b.x - 2.0, b.y - 2.0, b.w + 4.0, b.h + 4.0).contains(cursor);
+            cv.circle(b.cx(), b.cy(), b.w / 2.0, crate::ui::mix(collapsed_chip_bg(), collapsed_txt(), if hot { 0.22 } else { 0.06 }));
+            cv.glyph(g, b.inset(6.5), false, if hot { collapsed_txt() } else { collapsed_dim() });
+        }
+    }
+
     /// Уведомление: значок слева, текст и значение справа. `cursor` — для подсветки ×.
     pub unsafe fn draw_toast(&self, ui: &mut Ui, cv: &Canvas, r: Rect, cursor: (f32, f32)) {
         let Some(t) = self.shown else { return };
@@ -941,6 +1082,23 @@ impl Live {
         let right = r.right() - if t.is_capsule() { 16.0 } else { 14.0 };
         let value = |s: &str| cv.text(s, Rect::new(right - 40.0, cy - 8.0, 40.0, 16.0), &f.body_r, collapsed_txt());
         match t {
+            Toast::Shot => self.draw_shot(ui, cv, r, cursor),
+            Toast::Picker { rgb, done } => {
+                cv.circle(ic.cx(), ic.cy(), 8.5, D2D1_COLOR_F { a: 0.35, ..WHITE });
+                cv.circle(ic.cx(), ic.cy(), 7.5, rgb_color(rgb));
+                let hex = format!("#{rgb:06X}");
+                cv.text_styled(&hex, Rect::new(tx, cy - 8.0, 80.0, 16.0), &f.body, collapsed_txt(), None);
+                let (hint, col) = if done { ("Скопировано", status_green()) } else { ("Клик — взять · Esc", collapsed_dim()) };
+                let hw = (right - tx - 76.0).max(20.0);
+                cv.text(hint, Rect::new(right - hw, cy - 7.0, hw, 14.0), &f.small_r, col);
+            }
+            Toast::Headset { percent } => {
+                cv.glyph(icon::HEADPHONE, ic, false, collapsed_txt());
+                let name = self.headset.as_deref().unwrap_or("");
+                cv.text_styled(name, Rect::new(tx, cy - 8.0, right - 44.0 - tx, 16.0), &f.body, collapsed_txt(), None);
+                let col = if percent <= LOW_PCT { status_red() } else { collapsed_txt() };
+                cv.text_styled(&format!("{percent}%"), Rect::new(right - 40.0, cy - 8.0, 40.0, 16.0), &f.body_r, col, None);
+            }
             Toast::Notice => {
                 if let Some(n) = &self.notice {
                     if r.contains(cursor) {

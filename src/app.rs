@@ -160,6 +160,8 @@ pub struct App {
     pub(crate) hover_suppress_until: Option<Instant>,
     /// Планировщик повторных проверок темы (гонка записи в реестр Windows/WE).
     pub(crate) color_retry: sys::ColorRetry,
+    /// Превью скриншота, пипетка и уведомление о заряде наушников.
+    pub(crate) tools: crate::tools::Tools,
 }
 
 impl App {
@@ -314,6 +316,7 @@ impl App {
                 notice_pressed: false,
                 hover_suppress_until: None,
                 color_retry: sys::ColorRetry::new(),
+                tools: Default::default(),
                 cfg,
             };
             theme::set_glass(app.cfg.glass);
@@ -542,6 +545,8 @@ impl App {
         self.cfg.todo_clean_done = new.todo_clean_done;
         self.cfg.free_layout = new.free_layout;
         self.cfg.hide_on_screenshot = new.hide_on_screenshot;
+        self.cfg.screenshot_preview = new.screenshot_preview;
+        self.cfg.headset_battery = new.headset_battery;
         self.cfg.popup_notifications = new.popup_notifications;
         // DND временно выключает всплывающие уведомления (dnd_restore_popups = true), не затрагивая
         // подавление баннеров Windows и его бэкап: откатываем только при ручном выключении опции.
@@ -982,6 +987,7 @@ mod tests {
                 notice_pressed: false,
                 hover_suppress_until: None,
                 color_retry: sys::ColorRetry::new(),
+                tools: Default::default(),
                 cfg,
             }
         }

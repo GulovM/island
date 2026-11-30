@@ -66,8 +66,10 @@ pub struct Snapshot {
 mod audio_policy;
 mod bluetooth;
 mod devices;
+mod headset;
 mod meter;
 mod media;
+mod mixer;
 mod net;
 pub mod notif;
 mod volume;
@@ -75,7 +77,9 @@ mod wifi;
 mod winrt;
 
 pub use devices::{list, status, DevItem, ListKind};
+pub use headset::take_event as take_headset_event;
 pub use meter::AudioMeter;
+pub use mixer::{apps as mixer_apps, AppVol};
 pub use media::{Media, Timeline, ART};
 pub use net::{net_status, NetStatus};
 pub use notif::{Access as NotifAccess, SysNotif, ICON_PX as NOTIF_ICON_PX};
@@ -101,6 +105,10 @@ pub enum Cmd {
     BtAudio(String, bool),
     /// Сделать устройство вывода звука основным (id конечной точки).
     AudioDefault(String),
+    /// Громкость программы в микшере: ключ строки (`AppVol::key`) и значение 0..1.
+    AppVolume(String, f32),
+    /// Включить (`false`) или выключить (`true`) звук программы в микшере.
+    AppMute(String, bool),
     /// Полное обновление: радио, громкость, медиа.
     Refresh,
     /// Лёгкое обновление раз в секунду: громкость, медиа, Wi-Fi (и периодически радио).
@@ -221,7 +229,7 @@ pub fn start(hwnd: HWND) {
             let has_radios = batch.iter().any(|c| matches!(c, Cmd::Radios));
             let tick_radios = batch.iter().any(|c| matches!(c, Cmd::Tick)) && last_radios.elapsed() >= std::time::Duration::from_secs(2);
             let wants_radios = full || has_radios || tick_radios;
-            let has_fast = batch.iter().any(|c| matches!(c, Cmd::Volume(_) | Cmd::Brightness(_) | Cmd::Mute(_)));
+            let has_fast = batch.iter().any(|c| matches!(c, Cmd::Volume(_) | Cmd::Brightness(_) | Cmd::Mute(_) | Cmd::AppVolume(..) | Cmd::AppMute(..)));
             // Листание источников меняет только медиа: полный опрос (радио, громкость) не нужен.
             let needs_refresh = batch.iter().any(|c| {
                 !matches!(
@@ -229,6 +237,8 @@ pub fn start(hwnd: HWND) {
                     Cmd::Volume(_)
                         | Cmd::Brightness(_)
                         | Cmd::Mute(_)
+                        | Cmd::AppVolume(..)
+                        | Cmd::AppMute(..)
                         | Cmd::Net
                         | Cmd::Radios
                         | Cmd::BtConn
@@ -278,11 +288,19 @@ pub fn start(hwnd: HWND) {
             let last_volume = batch.iter().rposition(|c| matches!(c, Cmd::Volume(_)));
             let last_bright = batch.iter().rposition(|c| matches!(c, Cmd::Brightness(_)));
             let last_seek = batch.iter().rposition(|c| matches!(c, Cmd::Seek(_)));
+            // Ползунок программы в микшере тоже шлёт десятки значений: для каждой программы — последнее.
+            let last_app_volume: Vec<usize> = (0..batch.len())
+                .filter(|&i| match &batch[i] {
+                    Cmd::AppVolume(k, _) => !batch[i + 1..].iter().any(|c| matches!(c, Cmd::AppVolume(k2, _) if k2 == k)),
+                    _ => false,
+                })
+                .collect();
             for (i, cmd) in batch.into_iter().enumerate() {
                 match cmd {
                     Cmd::Volume(_) if Some(i) != last_volume => {}
                     Cmd::Brightness(_) if Some(i) != last_bright => {}
                     Cmd::Seek(_) if Some(i) != last_seek => {}
+                    Cmd::AppVolume(..) if !last_app_volume.contains(&i) => {}
                     cmd => unsafe { run(cmd, &mut radio_access, &mut pending) },
                 }
             }
@@ -411,7 +429,12 @@ unsafe fn run(cmd: Cmd, radio_access: &mut bool, pending: &mut PendingRadios) {
         Cmd::Refresh => watch_volume(),
         Cmd::List(ListKind::Wifi) => store_list(ListKind::Wifi, wifi_networks(true)),
         Cmd::List(ListKind::Bluetooth) => store_list(ListKind::Bluetooth, bluetooth_devices()),
-        Cmd::List(ListKind::Audio) => store_list(ListKind::Audio, audio_devices()),
+        Cmd::List(ListKind::Audio) => {
+            store_list(ListKind::Audio, audio_devices());
+            mixer::refresh();
+        }
+        Cmd::AppVolume(key, v) => mixer::set_volume(&key, v),
+        Cmd::AppMute(key, m) => mixer::set_mute(&key, m),
         Cmd::WifiConnect(ssid, profile) => wifi_spawn(ssid, Some(profile), None),
         Cmd::WifiJoin(ssid, params, key) => wifi_spawn(ssid, None, Some((params, key))),
         Cmd::WifiDisconnect => wifi_disconnect(),
