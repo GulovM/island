@@ -21,6 +21,7 @@ mod sys;
 mod theme;
 mod tabs;
 mod thumbs;
+mod tools;
 mod icons;
 mod img;
 mod live;
@@ -167,6 +168,7 @@ pub(crate) const CMD_SETTINGS: usize = 1;
 pub(crate) const CMD_RELOAD: usize = 2;
 pub(crate) const CMD_AUTOSTART: usize = 3;
 pub(crate) const CMD_EXIT: usize = 4;
+pub(crate) const CMD_PICKER: usize = 5;
 
 /// Запускает (или перезапускает) опрос окружения. Таймер работает всё время, поэтому ему дан допуск:
 /// Windows объединяет его пробуждения с другими системными таймерами, и в простое процессор

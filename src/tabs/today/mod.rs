@@ -7,6 +7,7 @@ mod calendar;
 mod clock;
 mod event_form;
 mod events;
+mod rates;
 mod sun;
 mod timer;
 mod todo;
@@ -24,7 +25,7 @@ use crate::online::{self, days_from_civil, Event, Online};
 use crate::ui::{dim, icon, Canvas, Rect, Ui};
 
 use super::grid::{Grid, Item};
-use super::layout::{sz, Size, Spec, TabSpec};
+use super::layout::{sz, Size, Spec, TabSpec, HIDDEN};
 use super::{id, TODAY};
 use calendar::MonthCache;
 pub use events::Notice;
@@ -58,6 +59,8 @@ const WEATHER: usize = 1;
 const WEEK: usize = 2;
 pub(in crate::tabs) const TIMER: usize = 3;
 const TODO: usize = 4;
+/// Курсы валют НБТ (в лотке скрытых виджетов, пока его не добавят на сетку).
+const RATES: usize = 5;
 
 /// Месячный календарь раскрывается поверх сетки: минимальная ширина и высота.
 /// Размер сетки 4×4: 4 * CELL - GAP по ширине и по высоте.
@@ -72,6 +75,8 @@ static WEEK_SIZES: [Size; 3] = [sz(4, 2), sz(6, 2), sz(4, 4)];
 static TIMER_SIZES: [Size; 3] = [sz(4, 1), sz(4, 2), sz(6, 2)];
 /// Задачи: два ряда, три ряда, четыре ряда (по умолчанию) и на всю ширину.
 static TODO_SIZES: [Size; 4] = [sz(4, 2), sz(4, 3), sz(4, 4), sz(6, 4)];
+/// Курсы: одна валюта, список из трёх и три в ряд.
+static RATES_SIZES: [Size; 3] = [sz(2, 1), sz(2, 2), sz(4, 1)];
 
 /// Сетка вкладки: 10 колонок и 4 ряда крупных ячеек (шаг CELL=56, зазор GAP=8; рядов до 5 — под месячный календарь). Часы и погода стоят
 /// столбцом шириной 2 ячейки, неделя и таймер — 4×2 рядом, задачи — 4×4: исходные пропорции макета.
@@ -89,6 +94,7 @@ pub static SPEC: TabSpec = TabSpec {
         Spec { key: "week", title: "Эта неделя", sizes: &WEEK_SIZES, size: 0, col: 2, row: 0 },
         Spec { key: "timer", title: "Таймер", sizes: &TIMER_SIZES, size: 1, col: 2, row: 2 },
         Spec { key: "todo", title: "Задачи", sizes: &TODO_SIZES, size: 2, col: 6, row: 0 },
+        Spec { key: "rates", title: "Курсы валют", sizes: &RATES_SIZES, size: 1, col: 0, row: HIDDEN },
     ],
 };
 
@@ -145,6 +151,8 @@ pub struct Today {
     /// 0 — неделя и таймер, 1 — месячный календарь (плавная смена).
     month_t: Spring,
     city: String,
+    /// Коды валют для карточки курсов (`rates` в config.toml).
+    rates: Vec<String>,
     /// Карточка погоды в режиме ввода города.
     editing: bool,
     ics: Vec<String>,
@@ -219,6 +227,7 @@ impl Default for Today {
             todo_drag: None,
             month_t: Spring::unit(0.0, 240.0, 26.0),
             city: String::new(),
+            rates: crate::config::default_rates(),
             editing: false,
             ics: Vec::new(),
             cal_editing: false,
@@ -256,6 +265,7 @@ impl Today {
         self.ics = cfg.calendar_ics.clone();
         self.clock_style = cfg.clock_style.min(CLOCK_STYLES - 1);
         self.clean_done = cfg.todo_clean_done;
+        self.rates = cfg.rates.clone();
     }
 
     /// Вкладка открылась: обновить погоду и календарь, если устарели.
@@ -440,6 +450,7 @@ impl Today {
             WEEK => self.week_card(ui, &sub, r, it.size, today, dow),
             TIMER => self.timer_card(ui, &sub, r, it.size),
             TODO => self.todo_card(ui, &sub, r),
+            RATES => self.rates_card(ui, &sub, r, it.size),
             _ => {}
         }
         if let Some(p) = prev {
@@ -588,13 +599,14 @@ mod tests {
     /// поля (так таймер писал минуты в поле Apple ID формы календарей).
     #[test]
     fn test_widget_id_ranges_disjoint() {
-        let groups: [(&str, &[(u32, u32)]); 6] = [
+        let groups: [(&str, &[(u32, u32)]); 7] = [
             ("today", ID_RANGES),
             ("timer", timer::ID_RANGES),
             ("todo", todo::ID_RANGES),
             ("weather", weather::ID_RANGES),
             ("calendar", calendar::ID_RANGES),
             ("event_form", event_form::ID_RANGES),
+            ("rates", rates::ID_RANGES),
         ];
         let mut all: Vec<(u32, u32, &str)> = Vec::new();
         for (name, ranges) in groups {

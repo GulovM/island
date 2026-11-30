@@ -113,7 +113,7 @@ impl ProcSampler {
 }
 
 /// Название программы из ресурса версии (FileDescription), иначе имя файла.
-unsafe fn describe(path: &str) -> String {
+pub(crate) unsafe fn describe(path: &str) -> String {
     let stem = Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or(path).to_string();
     let wp = sys::wz(path);
     let size = GetFileVersionInfoSizeW(PCWSTR(wp.as_ptr()), None);

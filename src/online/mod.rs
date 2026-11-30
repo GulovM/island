@@ -15,6 +15,7 @@ mod gwrite;
 mod http;
 mod local;
 pub mod oauth;
+mod rates;
 mod speedtest;
 mod weather;
 
@@ -27,6 +28,7 @@ pub use gwrite::{flush_async as flush_google_push, local_sync_enabled, set_local
 pub use local::{due_reminders, merge_local_synced, Due, DueKind, LocalEvent, Repeat, MAX_LOCAL, MISSED_WINDOW, REMIND_CHOICES};
 pub use datetime::{civil_from_days, days_from_civil, now_local_minutes, utc_offset_minutes, weekday};
 pub(crate) use http::{get_bytes, get_text, json_str, json_str_multiline};
+pub use rates::{refresh_rates, Rate, Rates};
 pub use speedtest::{init_cached_speed, run_speedtest, Speed};
 pub use weather::{init_cached_weather, refresh_weather, weather_text, Weather};
 
@@ -46,6 +48,8 @@ pub struct Online {
     /// Последняя загрузка календаря не удалась.
     pub calendar_failed: bool,
     pub speed: Speed,
+    /// Курсы валют НБТ для виджета на вкладке Today.
+    pub rates: Option<Rates>,
 }
 
 #[derive(Default)]
@@ -57,6 +61,9 @@ pub(super) struct State {
     pub(super) cal_at: Option<Instant>,
     pub(super) cal_busy: bool,
     pub(super) cal_key: String,
+    pub(super) rates_at: Option<Instant>,
+    pub(super) rates_busy: bool,
+    pub(super) rates_key: String,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);

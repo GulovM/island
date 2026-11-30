@@ -82,6 +82,19 @@ To exit the app: right-click the tray icon → "Exit".
   window. In the expanded island, `←` / `→` arrow keys cycle through tabs (and return from Settings or Notifications
   back to the current tab), and text input fields support `Ctrl+←` / `Ctrl+→` (plus `Shift` to select) for word-by-word
   cursor navigation.
+- **Volume mixer:** the Audio dropdown on the Controls tab has an "Apps" section below the output devices — a volume
+  slider and mute button for every program that is currently playing sound (and for system sounds).
+- **Screenshot preview:** after `PrtSc` or `Win+Shift+S` the capture appears in a capsule under the notch for a few
+  seconds: "Save" stores a copy in "Pictures\Screenshots" and reveals it in Explorer, the pin button adds it to Quick
+  Access, the thumbnail can be dragged into a chat or folder, and clicking it opens the image. Toggle it in Settings → System.
+- **Color picker:** "Color picker" in the tray menu, the "Color picker" tile on the Controls tab (add it from the tray in edit
+  mode) or your own `picker_hotkey`. A toast under the notch shows the color under the cursor; clicking copies it as
+  `#RRGGBB` (and adds it to clipboard history), `Esc` or right-click cancels.
+- **Headphone battery:** when Bluetooth headphones or a speaker that reports its battery connects, the island shows a short
+  toast with the percentage; connected devices also show it in the Bluetooth list. Toggle it in Settings → System.
+- **Exchange rates:** the "Exchange rates" widget on the Today tab (add it from the tray in edit mode) shows the official
+  National Bank of Tajikistan rate to the somoni with a day-over-day arrow; pick currencies with the `rates` key, click
+  to open nbt.tj.
 - Right-clicking the expanded island toggles "strip" mode: over maximized windows, the island collapses to a thin line.
 - In fullscreen games (exclusive DirectX and borderless fullscreen), the island hides automatically.
 
@@ -127,12 +140,15 @@ Created on first launch with inline comments. Key configuration options:
 | `strip_over_maximized` | `1` — shrink to a thin strip over maximized windows so browser tabs stay unobstructed |
 | `live_media`, `collapsed_player`, `live_toasts`, `popup_notifications` | notch media indicators (mini-player & edge waves), separate collapsed mini-player toggle, brief toasts (timer, volume, charging), and popup notification capsules (`1` on, `0` off) |
 | `todo_clean_done`, `free_layout`, `hide_on_screenshot` | auto-clear completed tasks on new day, free widget grid layout, hide collapsed island on screenshots (`1`/`0`; expanded island stays visible) |
+| `screenshot_preview`, `headset_battery` | screenshot preview capsule and Bluetooth headphone battery toast on connect (`1`/`0`) |
 | `leave_delay_ms`, `env_poll_ms` | collapse delay (ms) and fullscreen environment poll interval (ms) |
 | `collapsed_width`, `collapsed_height` | collapsed island dimensions (logical pixels) |
 | `hotkey` | global hotkey for the Apps tab (`""` to disable) |
 | `quick_hotkey` | global hotkey for Quick Access (unset by default; normally assigned from the Quick Access UI) |
+| `picker_hotkey` | global hotkey for the color picker (unset by default; the picker is also in the tray menu) |
 | `wallpaper_dir` | wallpaper folder for the Wallpaper tab |
 | `weather_city`, `clock_style` | city for the weather widget (empty = IP lookup via ipwho.is) and clock face (`0`–`5`) |
+| `rates` | currencies for the Exchange rates widget, comma-separated, up to three (default `"USD,EUR,RUB"`; NBT rate to somoni) |
 | `calendar_ics`, `layout_controls`, `layout_today`, `layout_stats` | ICS calendar feed URLs and saved widget layouts (`v2`); Google and iCloud are connected inside Today |
 | `ui_scale` | multiplier over Windows DPI scale, `0.9`–`2.0` (default `1.2`) |
 | `language`, `auto_update` | UI language (`auto`, `ru`, `en`) and automatic update installation (`0`/`1`) |
