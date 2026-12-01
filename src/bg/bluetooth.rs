@@ -106,7 +106,9 @@ pub(super) struct Paired {
 /// Bluetooth каждую секунду.
 static PAIRED: Mutex<Option<(Vec<Paired>, Instant)>> = Mutex::new(None);
 
-unsafe fn query_paired(sel: &windows::core::HSTRING, le: bool, out: &mut Vec<Paired>) {
+/// `dedup` — пропускать BLE-записи двухрежимных устройств, уже найденных как классические (для списка);
+/// без него в выдаче есть оба идентификатора, по которым приходят события наблюдателей.
+unsafe fn query_paired(sel: &windows::core::HSTRING, le: bool, dedup: bool, out: &mut Vec<Paired>) {
     use windows::core::{Interface, HSTRING};
     use windows::Devices::Enumeration::DeviceInformation;
     use windows::Foundation::IReference;
@@ -129,7 +131,8 @@ unsafe fn query_paired(sel: &windows::core::HSTRING, le: bool, out: &mut Vec<Pai
             continue;
         }
         // Двухрежимные устройства попадают и в классический, и в BLE-список — не дублируем.
-        if le
+        if dedup
+            && le
             && out.iter().any(|p| {
                 (!container.is_empty() && p.container == container) || p.name.eq_ignore_ascii_case(&name)
             })
@@ -140,24 +143,30 @@ unsafe fn query_paired(sel: &windows::core::HSTRING, le: bool, out: &mut Vec<Pai
     }
 }
 
-unsafe fn paired_bt() -> Vec<Paired> {
+unsafe fn query_all_paired(dedup: bool) -> Vec<Paired> {
     use windows::Devices::Bluetooth::{BluetoothDevice, BluetoothLEDevice};
     let mut out = Vec::new();
     if let Ok(sel) = BluetoothDevice::GetDeviceSelectorFromPairingState(true) {
-        query_paired(&sel, false, &mut out);
+        query_paired(&sel, false, dedup, &mut out);
     }
     if let Ok(sel) = BluetoothLEDevice::GetDeviceSelectorFromPairingState(true) {
-        query_paired(&sel, true, &mut out);
+        query_paired(&sel, true, dedup, &mut out);
     }
+    out
+}
+
+unsafe fn paired_bt() -> Vec<Paired> {
+    let out = query_all_paired(true);
     if let Ok(mut p) = PAIRED.lock() {
         *p = Some((out.clone(), Instant::now()));
     }
     out
 }
 
-/// Свежий список сопряжённых устройств (заодно обновляет кэш).
-pub(super) unsafe fn paired_now() -> Vec<Paired> {
-    paired_bt()
+/// Все сопряжённые записи без склейки двухрежимных устройств: и классический, и BLE-идентификатор
+/// одного устройства. Нужен, чтобы найти устройство по идентификатору из любого наблюдателя.
+pub(super) unsafe fn paired_all_ids() -> Vec<Paired> {
+    query_all_paired(false)
 }
 
 /// Сопряжённые устройства из кэша (не старше минуты).

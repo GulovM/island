@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use windows::core::{Interface, HSTRING};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
-use super::bluetooth::{audio_endpoints, paired_now};
+use super::bluetooth::{audio_endpoints, paired_all_ids};
 use super::winrt::wait;
 use super::notify;
 use crate::log;
@@ -63,10 +63,18 @@ pub(super) fn on_connected(id: String) {
         for at in PROBE_MS {
             std::thread::sleep(std::time::Duration::from_millis(at - waited));
             waited = at;
-            // Только что сопряжённого устройства в кэше может не быть — список свежий.
-            let Some(dev) = paired_now().into_iter().find(|p| p.id == id) else { continue };
+            // Свежий список без склейки двухрежимных устройств: идентификатор мог прийти от BLE-наблюдателя.
+            let Some(dev) = paired_all_ids().into_iter().find(|p| p.id == id) else { continue };
+            if dev.container.is_empty() {
+                return;
+            }
+            let endpoints = audio_endpoints();
+            // Перечисление конечных точек звука могло временно не удаться — попробуем на следующей проверке.
+            if endpoints.is_empty() {
+                continue;
+            }
             // Мыши, клавиатуры и прочее (без конечной точки звука) не объявляем.
-            if dev.container.is_empty() || !audio_endpoints().iter().any(|e| e.container == dev.container) {
+            if !endpoints.iter().any(|e| e.container == dev.container) {
                 return;
             }
             if let Some(pct) = battery_of(&dev.container) {

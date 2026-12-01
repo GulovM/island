@@ -289,18 +289,17 @@ pub fn start(hwnd: HWND) {
             let last_bright = batch.iter().rposition(|c| matches!(c, Cmd::Brightness(_)));
             let last_seek = batch.iter().rposition(|c| matches!(c, Cmd::Seek(_)));
             // Ползунок программы в микшере тоже шлёт десятки значений: для каждой программы — последнее.
-            let last_app_volume: Vec<usize> = (0..batch.len())
-                .filter(|&i| match &batch[i] {
-                    Cmd::AppVolume(k, _) => !batch[i + 1..].iter().any(|c| matches!(c, Cmd::AppVolume(k2, _) if k2 == k)),
-                    _ => false,
-                })
-                .collect();
+            let app_volume = coalesce_app_volume(&batch);
             for (i, cmd) in batch.into_iter().enumerate() {
                 match cmd {
                     Cmd::Volume(_) if Some(i) != last_volume => {}
                     Cmd::Brightness(_) if Some(i) != last_bright => {}
                     Cmd::Seek(_) if Some(i) != last_seek => {}
-                    Cmd::AppVolume(..) if !last_app_volume.contains(&i) => {}
+                    Cmd::AppVolume(key, v) => {
+                        if let Some(&(_, unmute)) = app_volume.iter().find(|(k, _)| *k == i) {
+                            unsafe { mixer::set_volume(&key, v, unmute) };
+                        }
+                    }
                     cmd => unsafe { run(cmd, &mut radio_access, &mut pending) },
                 }
             }
@@ -406,6 +405,28 @@ fn schedule_dnd_recheck() {
     });
 }
 
+/// Склейка ползунков микшера в пачке команд: для каждой программы выполняется только последнее
+/// `AppVolume`. Отброшенное ненулевое значение всё же снимало «без звука» — этот эффект переносится
+/// на оставшуюся команду (`true`), если после него не было явного `AppMute` той же программы.
+/// Возвращает индексы оставшихся команд с этим флагом.
+fn coalesce_app_volume(batch: &[Cmd]) -> Vec<(usize, bool)> {
+    let mut out = Vec::new();
+    for (i, c) in batch.iter().enumerate() {
+        let Cmd::AppVolume(key, _) = c else { continue };
+        if batch[i + 1..].iter().any(|c| matches!(c, Cmd::AppVolume(k, _) if k == key)) {
+            continue;
+        }
+        // Идём назад от оставшейся команды до явного AppMute: был ли по дороге ненулевой ползунок.
+        let unmute = batch[..i]
+            .iter()
+            .rev()
+            .take_while(|c| !matches!(c, Cmd::AppMute(k, _) if k == key))
+            .any(|c| matches!(c, Cmd::AppVolume(k, v) if k == key && *v > 0.0));
+        out.push((i, unmute));
+    }
+    out
+}
+
 unsafe fn run(cmd: Cmd, radio_access: &mut bool, pending: &mut PendingRadios) {
     match cmd {
         Cmd::Tick | Cmd::Media | Cmd::Net | Cmd::Radios | Cmd::BtConn | Cmd::NotifRefresh | Cmd::DndRefresh => {}
@@ -433,7 +454,7 @@ unsafe fn run(cmd: Cmd, radio_access: &mut bool, pending: &mut PendingRadios) {
             store_list(ListKind::Audio, audio_devices());
             mixer::refresh();
         }
-        Cmd::AppVolume(key, v) => mixer::set_volume(&key, v),
+        Cmd::AppVolume(key, v) => mixer::set_volume(&key, v, false),
         Cmd::AppMute(key, m) => mixer::set_mute(&key, m),
         Cmd::WifiConnect(ssid, profile) => wifi_spawn(ssid, Some(profile), None),
         Cmd::WifiJoin(ssid, params, key) => wifi_spawn(ssid, None, Some((params, key))),
@@ -775,6 +796,25 @@ unsafe fn refresh(full: bool, access: &mut bool, pending: &mut PendingRadios) {
 mod tests {
     use std::time::{Duration, Instant};
     use super::*;
+
+    fn vol(k: &str, v: f32) -> Cmd {
+        Cmd::AppVolume(k.into(), v)
+    }
+
+    #[test]
+    fn app_volume_keeps_last_per_program_and_carries_unmute() {
+        // a: 0.4 → 0.0 — остаётся последняя (ноль), но «без звука» снимается, как при пошаговом выполнении.
+        let batch = [vol("a", 0.4), vol("b", 0.0), vol("a", 0.0)];
+        assert_eq!(coalesce_app_volume(&batch), [(1, false), (2, true)]);
+    }
+
+    #[test]
+    fn explicit_mute_after_positive_volume_wins() {
+        let batch = [vol("a", 0.4), Cmd::AppMute("a".into(), true), vol("a", 0.0)];
+        assert_eq!(coalesce_app_volume(&batch), [(2, false)]);
+        let other = [vol("a", 0.4), Cmd::AppMute("b".into(), true), vol("a", 0.0)];
+        assert_eq!(coalesce_app_volume(&other), [(2, true)]);
+    }
 
     #[test]
     fn pending_radios_holds_expected_until_match_or_expiry() {

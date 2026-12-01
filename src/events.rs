@@ -105,6 +105,7 @@ impl App {
             }
             Ev::CaptureLost => {
                 self.notice_pressed = false;
+                self.tools.clear_shot_press();
                 self.ui.down = false;
                 self.ui.pressed = false;
                 self.press_pos = None;
@@ -183,7 +184,7 @@ impl App {
             Ev::Hot(h) => self.on_hot(h),
             Ev::Hotkey(id) if id == QUICK_HOTKEY_ID => self.on_quick_hotkey(),
             Ev::Hotkey(id) if id == crate::tools::PICKER_HOTKEY_ID => self.start_picker(),
-            Ev::Pick(kind) => self.on_pick(kind),
+            Ev::Pick => self.on_pick(),
             Ev::PickTimeout => self.cancel_picker(),
             Ev::Hotkey(_) => self.on_hotkey(),
             Ev::Shot => {
@@ -194,6 +195,8 @@ impl App {
             Ev::Resume => self.on_resume(),
             Ev::Lock => {
                 self.locked = true;
+                // Пипетка на заблокированном экране не нужна: хуки снимаем сразу.
+                self.cancel_picker();
                 self.on_lock()
             }
             Ev::Unlock => {

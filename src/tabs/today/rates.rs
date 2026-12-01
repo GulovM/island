@@ -16,13 +16,22 @@ pub(super) const ID_RANGES: &[(u32, u32)] = &[(ID_CARD, ID_CARD + 1)];
 
 const PAGE: &str = "https://nbt.tj/ru/kurs/";
 
-/// «9.2575»: четыре знака, как публикует банк; крупные курсы — два.
+/// «9.2575»: четыре знака, как публикует банк; крупные курсы — два. Курсы мелких валют после деления
+/// на номинал (сум, тенге: 0.000772) — шесть знаков, чтобы не терять опубликованную точность.
 pub(super) fn format_rate(v: f64) -> String {
     if v >= 100.0 {
         format!("{v:.2}")
-    } else {
+    } else if v >= 0.01 {
         format!("{v:.4}")
+    } else {
+        format!("{v:.6}")
     }
+}
+
+/// Курсы из снимка только для выбранных валют, в их порядке: убранная из `rates` валюта исчезает сразу,
+/// не дожидаясь новой загрузки.
+pub(super) fn visible(items: &[Rate], codes: &[String]) -> Vec<Rate> {
+    codes.iter().filter_map(|c| items.iter().find(|r| &r.code == c).cloned()).collect()
 }
 
 /// Направление изменения: `Some(true)` — вырос, `Some(false)` — упал, `None` — не изменился.
@@ -34,7 +43,7 @@ impl Today {
     /// Курсы. `size`: 0 — 2×1 (первая валюта), 1 — 2×2 (список), 2 — 4×1 (до трёх в ряд).
     pub(super) unsafe fn rates_card(&mut self, ui: &mut Ui, cv: &Canvas, r: Rect, size: usize) {
         // Дешёвая проверка срока: сеть — не чаще раза в три часа и только пока карточка на экране.
-        online::refresh_rates(&self.rates);
+        online::refresh_rates();
         let f = &cv.g.fonts;
         cv.card(r);
         let (_, clicked) = ui.click_area(id(TODAY, ID_CARD), r);
@@ -45,11 +54,22 @@ impl Today {
         if clicked {
             crate::sys::open(PAGE);
         }
-        ui.tip(id(TODAY, ID_CARD), r, "Курс НБТ к сомони — открыть nbt.tj");
+        let tip = if self.online.rates_failed && self.online.rates.is_some() {
+            "Не удалось обновить — показан прошлый курс НБТ"
+        } else {
+            "Курс НБТ к сомони — открыть nbt.tj"
+        };
+        ui.tip(id(TODAY, ID_CARD), r, tip);
 
-        let items: Vec<Rate> = self.online.rates.as_ref().map(|r| r.items.clone()).unwrap_or_default();
+        let all: &[Rate] = self.online.rates.as_ref().map_or(&[], |r| &r.items);
+        let items = visible(all, &self.rates);
         if items.is_empty() {
-            let note = if self.online.rates.is_some() { "Нет таких валют" } else { "Загрузка…" };
+            let note = match (self.online.rates.is_some(), self.online.rates_failed) {
+                (false, true) => "Нет связи с nbt.tj",
+                (false, false) => "Загрузка…",
+                // В снимке весь список банка: выбранных валют в нём просто нет.
+                (true, _) => "Нет таких валют",
+            };
             cv.line("КУРС НБТ", &f.caps, r.x + 10.0, r.w - 20.0, r.y + 15.0, Align::Leading, dim());
             cv.line(note, &f.small, r.x + 10.0, r.w - 20.0, r.y + 33.0, Align::Leading, dim());
             return;
@@ -102,10 +122,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_configured_codes_are_shown_in_their_order() {
+        let r = |c: &str| Rate { code: c.into(), value: 1.0, delta: 0.0 };
+        let items = [r("USD"), r("EUR"), r("RUB")];
+        let codes = ["RUB".to_string(), "CNY".to_string(), "USD".to_string()];
+        let got: Vec<String> = visible(&items, &codes).into_iter().map(|r| r.code).collect();
+        assert_eq!(got, ["RUB", "USD"]);
+        assert!(visible(&items, &[]).is_empty());
+    }
+
+    #[test]
     fn rate_format_and_trend() {
         assert_eq!(format_rate(9.2575), "9.2575");
         assert_eq!(format_rate(0.1125), "0.1125");
         assert_eq!(format_rate(123.456), "123.46");
+        assert_eq!(format_rate(0.000772), "0.000772");
         assert_eq!(trend(0.0), None);
         assert_eq!(trend(0.00001), None);
         assert_eq!(trend(0.01), Some(true));

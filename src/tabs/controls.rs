@@ -43,6 +43,17 @@ const LIST_H: f32 = 116.0;
 /// Минимальная высота адаптируемого списка устройств (шапка + строка + полоса прокрутки),
 /// при которой остров не удлиняется ради оверлея.
 const MIN_LIST_H: f32 = 48.0;
+/// ID ползунка и кнопки звука строки микшера — от ключа программы, а не от номера строки: когда
+/// программа пропадает из списка, начатое перетаскивание не переходит на соседнюю строку.
+fn mixer_ids(key: &str) -> (u32, u32) {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut h);
+    // Верхняя половина номеров вкладки (0x8000..0xFFFF) свободна; чётный — ползунок, нечётный — кнопка.
+    let base = 0x8000 | (((h.finish() as u32) & 0x3FFF) << 1);
+    (id(CONTROLS, base), id(CONTROLS, base | 1))
+}
+
 /// Микшер в списке «Аудио»: высота заголовка «ПРИЛОЖЕНИЯ» и строки программы.
 const MIX_HEAD: f32 = 20.0;
 const MIX_ROW: f32 = 24.0;
@@ -899,8 +910,9 @@ impl Controls {
             cv.text_styled(&app.name, Rect::new(tile.right() + 8.0, row.y, name_w, row.h), &f.body, name_c, None);
             let btn = Rect::new(row.right() - 26.0, row.cy() - 10.0, 22.0, 20.0);
             let bar = Rect::new(tile.right() + 16.0 + name_w, row.cy() - 6.0, (btn.x - 12.0 - (tile.right() + 16.0 + name_w)).max(20.0), 12.0);
+            let (slider_id, mute_id) = mixer_ids(&app.key);
             let mut v = if app.muted { 0.0 } else { app.volume };
-            if ui.slider_thin(cv, id(CONTROLS, 300 + i as u32), bar, &mut v) {
+            if ui.slider_thin(cv, slider_id, bar, &mut v) {
                 self.app_hold = Some((app.key.clone(), Instant::now() + HOLD));
                 if let Some(a) = self.apps.iter_mut().find(|a| a.key == app.key) {
                     a.volume = v;
@@ -910,7 +922,7 @@ impl Controls {
             }
             let glyph = if app.muted || app.volume < 0.01 { icon::MUTE } else { icon::VOLUME2 };
             let tip = if app.muted { "Включить звук" } else { "Выключить звук" };
-            if ui.icon_button_tinted(cv, id(CONTROLS, 500 + i as u32), btn, glyph, app.muted, hue(SysColor::Red, cv.accent), tip) {
+            if ui.icon_button_tinted(cv, mute_id, btn, glyph, app.muted, hue(SysColor::Red, cv.accent), tip) {
                 let muted = !app.muted;
                 self.app_hold = Some((app.key.clone(), Instant::now() + HOLD));
                 if let Some(a) = self.apps.iter_mut().find(|a| a.key == app.key) {

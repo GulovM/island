@@ -1,7 +1,8 @@
 //! Официальные курсы Национального банка Таджикистана (nbt.tj) к сомони. Тот же XML, что и
 //! выгрузка на сайте банка (`ValCurs` → `Valute` → `CharCode`, `Nominal`, `Value`), за сегодня
-//! и за вчера — ради стрелки изменения. Обновляется не чаще раза в три часа и только пока
-//! виджет на экране.
+//! и за вчера — ради стрелки изменения. В снимке весь список банка: какие валюты показать, решает
+//! карточка (`rates` в config.toml), поэтому смена списка не требует новой загрузки. Обновляется
+//! не чаще раза в три часа и только пока виджет на экране.
 
 use std::time::{Duration, Instant};
 
@@ -84,7 +85,7 @@ fn ymd(days: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-fn fetch(codes: &[String]) -> Result<Rates, String> {
+fn fetch() -> Result<Rates, String> {
     let today = now_local_minutes().div_euclid(24 * 60);
     let get = |days: i64| -> Result<(String, Vec<(String, f64)>), String> {
         let xml = get_text(&format!("{URL}?date={}&export=xmlout", ymd(days)))?;
@@ -93,19 +94,14 @@ fn fetch(codes: &[String]) -> Result<Rates, String> {
     let (date, now) = get(today)?;
     // Вчерашний курс нужен только для стрелки: без него виджет всё равно показывает курс.
     let prev = get(today - 1).ok().map(|(_, v)| v);
-    Ok(pick(codes, date, &now, prev.as_deref()))
+    let codes: Vec<String> = now.iter().map(|(c, _)| c.clone()).collect();
+    Ok(pick(&codes, date, &now, prev.as_deref()))
 }
 
-/// Обновляет курсы, если они устарели или сменился список валют.
-pub fn refresh_rates(codes: &[String]) {
-    let key = codes.join(",");
+/// Обновляет курсы, если они устарели.
+pub fn refresh_rates() {
     let go = with(|s| {
-        if s.rates_busy {
-            return false;
-        }
-        if s.rates_key != key {
-            s.rates_at = None;
-        } else if !stale(s.rates_at, RATES_TTL) {
+        if s.rates_busy || !stale(s.rates_at, RATES_TTL) {
             return false;
         }
         s.rates_busy = true;
@@ -114,25 +110,29 @@ pub fn refresh_rates(codes: &[String]) {
     if !go {
         return;
     }
-    let codes = codes.to_vec();
-    spawn("island-rates", move || {
-        let r = fetch(&codes);
+    let started = spawn("island-rates", move || {
+        let r = fetch();
         with(|s| {
             s.rates_busy = false;
-            s.rates_key = codes.join(",");
             match r {
                 Ok(rates) => {
                     s.snap.rates = Some(rates);
+                    s.snap.rates_failed = false;
                     s.rates_at = Some(Instant::now());
                 }
                 Err(e) => {
                     log::error(&format!("курсы валют: {e}"));
+                    // Прошлые курсы остаются на карточке; повтор — по обычному расписанию ошибок.
+                    s.snap.rates_failed = true;
                     s.rates_at = Instant::now().checked_sub(RATES_TTL - RETRY_AFTER).or_else(|| Some(Instant::now()));
                 }
             }
         });
         bg::notify();
     });
+    if !started {
+        with(|s| s.rates_busy = false);
+    }
 }
 
 #[cfg(test)]

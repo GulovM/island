@@ -190,6 +190,8 @@ fn main() {
         log::info("Island уже запущен, второй экземпляр завершается");
         return;
     }
+    // Временные снимки прошлого сеанса: их превью уже нет.
+    tools::clean_shots(None);
     if let Err(e) = run() {
         log::error(&format!("фатальная ошибка: {e}"));
     }

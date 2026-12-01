@@ -5,14 +5,18 @@
 //! изображение в буфере обмена в течение `SHOT_ARM` считается снимком. Миниатюра и PNG без
 //! шифрования готовятся в фоновом потоке (файл во временной папке — его можно перетащить наружу),
 //! затем под чёлкой появляется капсула: «Сохранить» (копия в «Изображения\Screenshots»),
-//! «В быстрый доступ», × и перетаскивание миниатюры.
+//! «В быстрый доступ», × и перетаскивание миниатюры. У каждого снимка своё имя файла и номер
+//! поколения: поздно закончивший старый снимок не подменит новый. Временный файл удаляется, когда
+//! превью закрыли (если его не открыли и не перетащили), когда появился следующий снимок и при запуске.
 //!
-//! **Пипетка.** Низкоуровневые хуки мыши и клавиатуры ставятся только на время выбора: движение
-//! мыши обновляет цвет в тосте, клик (его хук съедает) копирует `#RRGGBB`, Esc или правый клик —
-//! отмена. Через `PICK_TIMEOUT_MS` пипетка закрывается сама, чтобы хуки не остались висеть.
+//! **Пипетка.** Низкоуровневые хуки мыши и клавиатуры ставятся только на время выбора и только
+//! когда её тост виден: движение мыши обновляет цвет, клик (его хук съедает) копирует `#RRGGBB`,
+//! Esc или правый клик — отмена. Хуки снимаются, если тост пипетки сменился другим, при блокировке
+//! сеанса и через `PICK_TIMEOUT_MS`. Что сделать, хуки сообщают через флаги в памяти процесса, а
+//! `WM_PICK` лишь будит окно: чужое сообщение `WM_PICK` ничего не выберет и не запустит.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use windows::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC, CLR_INVALID};
@@ -25,12 +29,13 @@ use crate::live::{ShotHit, ShotPreview, Toast};
 const SHOT_ARM: std::time::Duration = std::time::Duration::from_secs(60);
 /// Максимальный размер миниатюры, физические пиксели (капсула ~88×48 при масштабе до 2×).
 const THUMB_MAX: (u32, u32) = (176, 96);
-/// Сообщение главному окну от хуков пипетки: `wParam` — `PICK_*`.
+/// Будит главное окно: у пипетки есть запросы в `PICK_REQ`. Параметры сообщения не читаются.
 pub(crate) const WM_PICK: u32 = WM_APP + 9;
-pub(crate) const PICK_MOVE: usize = 0;
-pub(crate) const PICK_TAKE: usize = 1;
-pub(crate) const PICK_CANCEL: usize = 2;
-pub(crate) const PICK_START: usize = 3;
+/// Запросы пипетки (биты `PICK_REQ`).
+const PICK_MOVE: u32 = 1;
+const PICK_TAKE: u32 = 2;
+const PICK_CANCEL: u32 = 4;
+const PICK_START: u32 = 8;
 /// Таймер самозакрытия пипетки.
 pub(crate) const PICK_TIMER: usize = 18;
 const PICK_TIMEOUT_MS: u32 = 60_000;
@@ -46,18 +51,62 @@ pub(crate) struct Tools {
     shot_press: Option<(i32, i32)>,
     /// Копия текущего снимка в «Изображения\Screenshots», если её уже сделали.
     shot_saved: Option<PathBuf>,
+    /// Временный файл текущего снимка открыли или перетащили наружу: не удалять его при закрытии
+    /// превью (программа-получатель может читать его позже). Уберётся при следующем снимке или запуске.
+    shot_keep: bool,
     /// Пипетка: последний показанный цвет.
     pick_rgb: u32,
 }
 
+impl Tools {
+    /// Захват мыши потерян: нажатие на миниатюру больше не продолжится ни кликом, ни перетаскиванием.
+    pub(crate) fn clear_shot_press(&mut self) {
+        self.shot_press = None;
+    }
+}
+
 // ---------- Скриншот: фоновая подготовка ----------
 
-static SHOT_SEQ: AtomicU64 = AtomicU64::new(1);
-static SHOT_READY: Mutex<Option<ShotPreview>> = Mutex::new(None);
+/// Номер поколения снимка: выдаётся, когда картинка пришла в буфер обмена (порядок снимков).
+static SHOT_GEN: AtomicU64 = AtomicU64::new(1);
+/// Готовое превью и номер последнего опубликованного поколения (он не сбрасывается, когда превью
+/// забрали: поздний старый снимок не опубликуется поверх нового).
+static SHOT_READY: Mutex<(u64, Option<ShotPreview>)> = Mutex::new((0, None));
 
-/// Временная папка снимков для перетаскивания (хранится только последний).
+/// Временная папка снимков для перетаскивания.
 fn shot_dir() -> PathBuf {
     std::env::temp_dir().join("Kite Island Screenshots")
+}
+
+/// Удаляет из временной папки всё, кроме `keep`. При запуске — всё: превью прошлого сеанса уже нет.
+pub(crate) fn clean_shots(keep: Option<&Path>) {
+    let Ok(rd) = std::fs::read_dir(shot_dir()) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        if keep != Some(p.as_path()) {
+            let _ = std::fs::remove_file(&p);
+        }
+    }
+}
+
+/// Свободное имя в `dir`: «имя.png», затем «имя (2).png», «имя (3).png»…
+fn unique_path(dir: &Path, name: &str) -> PathBuf {
+    let first = dir.join(name);
+    if !first.exists() {
+        return first;
+    }
+    let stem = name.strip_suffix(".png").unwrap_or(name);
+    (2..).map(|n| dir.join(format!("{stem} ({n}).png"))).find(|p| !p.exists()).unwrap_or(first)
+}
+
+/// Публикует превью поколения `gen`, если оно новее уже опубликованного. `false` — опоздало.
+fn publish_shot(slot: &mut (u64, Option<ShotPreview>), shot: ShotPreview) -> bool {
+    if shot.key <= slot.0 {
+        return false;
+    }
+    slot.0 = shot.key;
+    slot.1 = Some(shot);
+    true
 }
 
 /// «Скриншот 2026-11-30 14.05.12.png» по местному времени.
@@ -122,16 +171,13 @@ pub(crate) fn downscale(w: u32, h: u32, px: &[u8], tw: u32, th: u32) -> Vec<u8> 
 
 /// Готовит снимок в фоне: PNG во временной папке и миниатюра. Результат забирает `take_ready_shot`.
 fn prepare_shot(w: u32, h: u32, px: Vec<u8>) {
+    let gen = SHOT_GEN.fetch_add(1, Ordering::Relaxed);
+    let name = shot_file_name();
     let spawned = std::thread::Builder::new().name("island-shot".into()).spawn(move || {
         let dir = shot_dir();
         let _ = std::fs::create_dir_all(&dir);
-        // Прошлые снимки во временной папке больше не нужны.
-        if let Ok(rd) = std::fs::read_dir(&dir) {
-            for e in rd.flatten() {
-                let _ = std::fs::remove_file(e.path());
-            }
-        }
-        let path = dir.join(shot_file_name());
+        // Своё имя у каждого снимка: файл показанного сейчас превью не трогаем.
+        let path = unique_path(&dir, &name);
         // SAFETY: WIC в этом потоке; `px` — w×h×4 байт из разбора DIB.
         let ok = unsafe {
             let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
@@ -143,11 +189,14 @@ fn prepare_shot(w: u32, h: u32, px: Vec<u8>) {
         }
         let (tw, th) = thumb_size(w, h, THUMB_MAX);
         let thumb = Arc::new(downscale(w, h, &px, tw, th));
-        let key = SHOT_SEQ.fetch_add(1, Ordering::Relaxed);
-        if let Ok(mut r) = SHOT_READY.lock() {
-            *r = Some(ShotPreview { key, path, w, h, tw, th, thumb });
+        let shot = ShotPreview { key: gen, path: path.clone(), w, h, tw, th, thumb };
+        let published = SHOT_READY.lock().is_ok_and(|mut r| publish_shot(&mut r, shot));
+        if published {
+            bg::notify();
+        } else {
+            // Пока кодировали, успел появиться более новый снимок.
+            let _ = std::fs::remove_file(&path);
         }
-        bg::notify();
     });
     if let Err(e) = spawned {
         log::error(&format!("скриншот: не удалось запустить поток: {e}"));
@@ -182,13 +231,16 @@ static MOUSE_HOOK: AtomicIsize = AtomicIsize::new(0);
 static KEY_HOOK: AtomicIsize = AtomicIsize::new(0);
 /// Сообщение о движении мыши уже в очереди: следующие не шлём, пока главный поток его не разберёт.
 static MOVE_PENDING: AtomicBool = AtomicBool::new(false);
+/// Запросы пипетки от хуков и кнопок (биты `PICK_*`): их ставит только этот процесс.
+static PICK_REQ: AtomicU32 = AtomicU32::new(0);
 
-fn post_pick(kind: usize) {
+fn post_pick(kind: u32) {
+    PICK_REQ.fetch_or(kind, Ordering::AcqRel);
     let main = MAIN_WND.with(|w| w.get());
     if !main.0.is_null() {
         // SAFETY: окно этого потока; только постановка сообщения в очередь.
         unsafe {
-            let _ = PostMessageW(Some(main), WM_PICK, WPARAM(kind), LPARAM(0));
+            let _ = PostMessageW(Some(main), WM_PICK, WPARAM(0), LPARAM(0));
         }
     }
 }
@@ -283,12 +335,17 @@ impl App {
 
     /// Фоновый поток подготовил снимок: показать капсулу. `true` — нужен кадр.
     pub(crate) unsafe fn take_ready_shot(&mut self) -> bool {
-        let Some(shot) = SHOT_READY.lock().ok().and_then(|mut r| r.take()) else { return false };
+        let Some(shot) = SHOT_READY.lock().ok().and_then(|mut r| r.1.take()) else { return false };
         if !self.cfg.screenshot_preview || !self.cfg.live_toasts || self.expanded || self.hidden || self.gfx.is_none() {
+            // Показать негде — незачем и хранить незашифрованный снимок.
+            let _ = std::fs::remove_file(&shot.path);
             return false;
         }
+        // Новое превью заменяет старое: прошлые временные файлы больше не нужны.
+        clean_shots(Some(&shot.path));
         self.tools.shot_saved = None;
         self.tools.shot_press = None;
+        self.tools.shot_keep = false;
         self.live.show_shot(shot);
         SetTimer(Some(self.hwnd), TOAST_TIMER, Toast::Shot.lifetime().as_millis() as u32, None);
         self.retarget();
@@ -337,6 +394,16 @@ impl App {
         true
     }
 
+    /// Превью скриншота закрывается: временный файл удаляется, если его не открыли и не перетащили
+    /// (сохранённые копии к этому моменту уже сделаны). Вызывается из `dismiss_toast`.
+    pub(crate) fn discard_shot_file(&mut self) {
+        if let Some(s) = self.live.shot() {
+            if !self.tools.shot_keep {
+                let _ = std::fs::remove_file(&s.path);
+            }
+        }
+    }
+
     /// Копия снимка в «Изображения\Screenshots» (одна на снимок, даже если нажать обе кнопки).
     fn saved_shot(&mut self, tmp: &Path) -> Option<PathBuf> {
         if let Some(p) = self.tools.shot_saved.as_ref().filter(|p| p.exists()) {
@@ -363,6 +430,8 @@ impl App {
         if moved > 6.0 * self.scale {
             self.tools.shot_press = None;
             let file = shot.path.display().to_string();
+            // Получатель может читать файл и после отпускания — оставляем до следующего снимка.
+            self.tools.shot_keep = true;
             let _ = KillTimer(Some(self.hwnd), TOAST_TIMER);
             self.run_drag_out(dnd::Out::Files(vec![file]));
             self.dismiss_toast();
@@ -382,6 +451,8 @@ impl App {
         }
         let Some(path) = self.live.shot().map(|s| s.path.clone()) else { return false };
         self.hover_suppress_until = Some(Instant::now() + std::time::Duration::from_millis(800));
+        // Снимок открыт в просмотрщике — файл должен остаться.
+        self.tools.shot_keep = true;
         self.dismiss_toast();
         sys::open(&path.display().to_string());
         true
@@ -400,6 +471,13 @@ impl App {
         if self.expanded {
             self.collapse_after_action();
         }
+        // Сначала тост: если его не показать (уведомления выключены, полоска), невидимая пипетка
+        // не должна перехватывать клики — хуки тогда не ставим вовсе.
+        self.tools.pick_rgb = color_under_cursor().unwrap_or(0);
+        if !self.show_toast(Toast::Picker { rgb: self.tools.pick_rgb, done: false }) {
+            log::info("пипетка: тост не показать — пипетка не включена");
+            return false;
+        }
         let hinst = GetModuleHandleW(None).ok().map(HINSTANCE::from);
         let mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(pick_mouse_hook), hinst, 0);
         let key = SetWindowsHookExW(WH_KEYBOARD_LL, Some(pick_key_hook), hinst, 0);
@@ -410,15 +488,22 @@ impl App {
                 for h in [m, k].into_iter().flatten() {
                     let _ = UnhookWindowsHookEx(h);
                 }
+                self.dismiss_toast();
                 return false;
             }
         };
         MOUSE_HOOK.store(mouse.0 as isize, Ordering::Release);
         KEY_HOOK.store(key.0 as isize, Ordering::Release);
         MOVE_PENDING.store(false, Ordering::Release);
-        SetTimer(Some(self.hwnd), PICK_TIMER, PICK_TIMEOUT_MS, None);
-        self.tools.pick_rgb = color_under_cursor().unwrap_or(0);
-        self.show_toast(Toast::Picker { rgb: self.tools.pick_rgb, done: false });
+        // Запросы прошлой пипетки к новой не относятся.
+        PICK_REQ.store(0, Ordering::Release);
+        // Без таймера самозакрытия хуки могли бы остаться надолго — тогда пипетку не включаем.
+        if SetTimer(Some(self.hwnd), PICK_TIMER, PICK_TIMEOUT_MS, None) == 0 {
+            log::error("пипетка: не удалось завести таймер самозакрытия");
+            self.stop_picker_hooks();
+            self.dismiss_toast();
+            return false;
+        }
         true
     }
 
@@ -433,42 +518,48 @@ impl App {
         }
     }
 
-    /// Сообщение от хуков пипетки (`WM_PICK`). `true` — нужен кадр.
-    pub(crate) unsafe fn on_pick(&mut self, kind: usize) -> bool {
-        if kind == PICK_START {
+    /// `WM_PICK`: разбирает запросы пипетки из `PICK_REQ` (параметры сообщения не читаются).
+    /// `true` — нужен кадр.
+    pub(crate) unsafe fn on_pick(&mut self) -> bool {
+        let req = PICK_REQ.swap(0, Ordering::AcqRel);
+        if req & PICK_MOVE != 0 {
+            MOVE_PENDING.store(false, Ordering::Release);
+        }
+        if req & PICK_START != 0 {
             return self.start_picker();
         }
-        if MOUSE_HOOK.load(Ordering::Acquire) == 0 {
+        if !picker_active() || req == 0 {
             return false;
         }
-        match kind {
-            PICK_MOVE => {
-                MOVE_PENDING.store(false, Ordering::Release);
-                let Some(rgb) = color_under_cursor() else { return false };
-                if rgb == self.tools.pick_rgb {
-                    return false;
-                }
-                self.tools.pick_rgb = rgb;
-                if self.live.picking() {
-                    self.live.show(Toast::Picker { rgb, done: false });
-                }
-                true
-            }
-            PICK_TAKE => {
-                let rgb = color_under_cursor().unwrap_or(self.tools.pick_rgb);
-                self.stop_picker_hooks();
-                let hex = format!("#{rgb:06X}");
-                if !sys::set_clipboard_text(self.hwnd, &hex) {
-                    log::error("пипетка: не удалось записать цвет в буфер обмена");
-                }
-                // Свои записи в буфер слушатель пропускает — в историю кладём сами.
-                self.tabs.on_clipboard(hex);
-                self.dismiss_toast();
-                self.show_toast(Toast::Picker { rgb, done: true });
-                true
-            }
-            _ => self.cancel_picker(),
+        // Тост пипетки сменился другим (громкость, уведомление): клик больше не про цвет — отпускаем ввод.
+        if !self.live.picking() {
+            self.stop_picker_hooks();
+            return false;
         }
+        if req & PICK_CANCEL != 0 {
+            return self.cancel_picker();
+        }
+        if req & PICK_TAKE == 0 {
+            let Some(rgb) = color_under_cursor() else { return false };
+            if rgb == self.tools.pick_rgb {
+                return false;
+            }
+            self.tools.pick_rgb = rgb;
+            self.live.show(Toast::Picker { rgb, done: false });
+            return true;
+        }
+        // Клик (или Enter): берём цвет под курсором.
+        let rgb = color_under_cursor().unwrap_or(self.tools.pick_rgb);
+        self.stop_picker_hooks();
+        let hex = format!("#{rgb:06X}");
+        if !sys::set_clipboard_text(self.hwnd, &hex) {
+            log::error("пипетка: не удалось записать цвет в буфер обмена");
+        }
+        // Свои записи в буфер слушатель пропускает — в историю кладём сами.
+        self.tabs.on_clipboard(hex);
+        self.dismiss_toast();
+        self.show_toast(Toast::Picker { rgb, done: true });
+        true
     }
 
     /// Закрывает пипетку без выбора (Esc, правый клик, таймаут). `true` — нужен кадр.
@@ -520,6 +611,34 @@ mod tests {
         assert_eq!(out[3], 255);
         // Короткий буфер не паникует.
         assert_eq!(downscale(4, 4, &px, 2, 2).len(), 16);
+    }
+
+    fn shot(key: u64) -> ShotPreview {
+        ShotPreview { key, path: PathBuf::from(format!("{key}.png")), w: 1, h: 1, tw: 1, th: 1, thumb: Arc::new(vec![0; 4]) }
+    }
+
+    #[test]
+    fn late_older_screenshot_never_replaces_newer() {
+        let mut slot = (0, None);
+        assert!(publish_shot(&mut slot, shot(2)));
+        // Поколение 1 закончило кодирование позже — не публикуется.
+        assert!(!publish_shot(&mut slot, shot(1)));
+        assert_eq!(slot.1.as_ref().map(|s| s.key), Some(2));
+        // Превью забрали — номер остаётся, старое всё так же не проходит.
+        slot.1 = None;
+        assert!(!publish_shot(&mut slot, shot(1)));
+        assert!(publish_shot(&mut slot, shot(3)));
+    }
+
+    #[test]
+    fn unique_path_adds_counter_when_taken() {
+        let dir = std::env::temp_dir().join(format!("island-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let first = unique_path(&dir, "Скриншот 1.png");
+        assert_eq!(first, dir.join("Скриншот 1.png"));
+        std::fs::write(&first, b"x").unwrap();
+        assert_eq!(unique_path(&dir, "Скриншот 1.png"), dir.join("Скриншот 1 (2).png"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -121,13 +121,28 @@ fn order(a: &AppVol, b: &AppVol) -> std::cmp::Ordering {
     (a.key == SYSTEM_KEY).cmp(&(b.key == SYSTEM_KEY)).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
 }
 
+/// Громкость и звук программы по всем её сессиям: громкость — самой громкой сессии, «без звука» —
+/// только если заглушены все сессии (иначе программу всё ещё слышно).
+pub(crate) fn aggregate(sessions: &[(f32, bool)]) -> (f32, bool) {
+    let volume = sessions.iter().map(|(v, _)| v.clamp(0.0, 1.0)).fold(0.0f32, f32::max);
+    let muted = !sessions.is_empty() && sessions.iter().all(|(_, m)| *m);
+    (volume, muted)
+}
+
 /// Перечитывает список программ. `true` — он изменился.
 pub(super) unsafe fn refresh() -> bool {
+    let all = sessions();
     let mut rows: Vec<AppVol> = Vec::new();
-    for s in sessions() {
+    for s in &all {
         if rows.iter().any(|r| r.key == s.key) {
             continue;
         }
+        let states: Vec<(f32, bool)> = all
+            .iter()
+            .filter(|o| o.key == s.key)
+            .map(|o| (o.vol.GetMasterVolume().unwrap_or(1.0), o.vol.GetMute().is_ok_and(|m| m.as_bool())))
+            .collect();
+        let (volume, muted) = aggregate(&states);
         let (name, icon) = match &s.path {
             Some(p) => meta(p),
             None => (crate::i18n::tr("Системные звуки").to_string(), None),
@@ -137,9 +152,7 @@ pub(super) unsafe fn refresh() -> bool {
         } else {
             name
         };
-        let volume = s.vol.GetMasterVolume().unwrap_or(1.0).clamp(0.0, 1.0);
-        let muted = s.vol.GetMute().is_ok_and(|m| m.as_bool());
-        rows.push(AppVol { key: s.key, name, volume, muted, icon });
+        rows.push(AppVol { key: s.key.clone(), name, volume, muted, icon });
     }
     rows.sort_by(order);
     let Ok(mut cur) = APPS.lock() else { return false };
@@ -150,19 +163,21 @@ pub(super) unsafe fn refresh() -> bool {
     true
 }
 
-/// Ставит громкость всем сессиям программы `key` и сразу отражает её в списке.
-pub(super) unsafe fn set_volume(key: &str, v: f32) {
+/// Ставит громкость всем сессиям программы `key` и сразу отражает её в списке. Как у общей
+/// громкости, ползунок выше нуля снимает «без звука»; `unmute` снимает его и при нуле — когда в той же
+/// пачке команд ползунок уже проходил через ненулевое значение (см. склейку в `bg::start`).
+pub(super) unsafe fn set_volume(key: &str, v: f32, unmute: bool) {
     let v = v.clamp(0.0, 1.0);
+    let unmute = unmute || v > 0.0;
     for s in sessions().into_iter().filter(|s| s.key == key) {
         let _ = s.vol.SetMasterVolume(v, std::ptr::null());
-        // Как у общей громкости: ползунок выше нуля снимает «без звука».
-        if v > 0.0 {
+        if unmute {
             let _ = s.vol.SetMute(false, std::ptr::null());
         }
     }
     update(key, |a| {
         a.volume = v;
-        if v > 0.0 {
+        if unmute {
             a.muted = false;
         }
     });
@@ -198,6 +213,14 @@ mod tests {
         v.sort_by(order);
         let names: Vec<&str> = v.iter().map(|a| a.name.as_str()).collect();
         assert_eq!(names, ["Chrome", "zoom", "Системные звуки"]);
+    }
+
+    #[test]
+    fn program_is_muted_only_when_every_session_is() {
+        assert_eq!(aggregate(&[(0.3, true), (0.8, false)]), (0.8, false));
+        assert_eq!(aggregate(&[(0.3, true), (0.5, true)]), (0.5, true));
+        assert_eq!(aggregate(&[(1.4, false)]), (1.0, false));
+        assert_eq!(aggregate(&[]), (0.0, false));
     }
 
     #[test]

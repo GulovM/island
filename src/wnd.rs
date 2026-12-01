@@ -91,8 +91,8 @@ pub(crate) enum Ev {
     DropTimer,
     /// Внешнее системное перетаскивание (OLE DoDragDrop) началось или закончилось.
     ExtDrag(bool),
-    /// Сообщение пипетки (`tools::PICK_*`).
-    Pick(usize),
+    /// У пипетки есть запросы (`tools::on_pick` читает их из памяти процесса, не из сообщения).
+    Pick,
     /// Пипетка открыта слишком долго — закрыть.
     PickTimeout,
 }
@@ -237,7 +237,7 @@ pub(crate) unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, l
             LRESULT(0)
         }
         crate::tools::WM_PICK => {
-            push(Ev::Pick(wp.0));
+            push(Ev::Pick);
             LRESULT(0)
         }
         WM_TIMER if wp.0 == crate::tools::PICK_TIMER => {

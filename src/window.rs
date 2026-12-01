@@ -231,6 +231,7 @@ impl App {
     /// Закрывает уведомление и возвращает остров в прежнее состояние. Фокус ввода, если он был
     /// у острова ради уведомления, уходит прежнему окну. `true` — что-то изменилось.
     pub(crate) unsafe fn dismiss_toast(&mut self) -> bool {
+        self.discard_shot_file();
         let _ = KillTimer(Some(self.hwnd), TOAST_TIMER);
         self.notice_pressed = false;
         let was = self.live.clear_toast();

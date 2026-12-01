@@ -50,7 +50,7 @@ Kite Island sends data only to the services listed in section 2, and only for th
 
 - You choose whether to connect Google, Apple iCloud, any calendar link, or Windows notification access. You can disconnect any calendar account in the program settings (disconnecting deletes stored tokens, passwords and caches from your computer) and disable Windows notification access in Windows Privacy settings or inside Kite Island.
 - You can also remove access at any time at https://myaccount.google.com/permissions (Google) or in your Apple ID settings (Apple).
-- To delete all Kite Island data, remove `%APPDATA%\island` under your Windows user profile and uninstall the program.
+- To delete all Kite Island data, remove `%APPDATA%\island` and the temporary screenshot folder `%TEMP%\Kite Island Screenshots` under your Windows user profile and uninstall the program.
 
 ## 7. Children
 
@@ -113,7 +113,7 @@ Kite Island отправляет данные только сервисам из
 
 - Вы сами решаете, подключать ли Google, Apple iCloud, ссылку на календарь или доступ к уведомлениям Windows. Любой аккаунт календаря можно отключить в настройках программы (при отключении токены, пароли и кэш удаляются с вашего компьютера), а доступ к уведомлениям — в параметрах конфиденциальности Windows.
 - Доступ можно отозвать в любой момент: https://myaccount.google.com/permissions (Google) или в настройках Apple ID (Apple).
-- Чтобы удалить все данные Kite Island, удалите папку `%APPDATA%\island` в профиле пользователя Windows и удалите программу.
+- Чтобы удалить все данные Kite Island, удалите папки `%APPDATA%\island` и `%TEMP%\Kite Island Screenshots` (временный снимок для превью) в профиле пользователя Windows и удалите программу.
 
 ## 7. Дети
 

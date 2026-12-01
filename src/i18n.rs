@@ -481,6 +481,8 @@ const TABLE: &[(&str, &str)] = &[
     ("КУРС НБТ", "NBT RATES"),
     ("НБТ", "NBT"),
     ("Нет таких валют", "No such currencies"),
+    ("Нет связи с nbt.tj", "Can't reach nbt.tj"),
+    ("Не удалось обновить — показан прошлый курс НБТ", "Update failed — showing the last NBT rate"),
     ("Курс НБТ к сомони — открыть nbt.tj", "NBT rate to somoni — open nbt.tj"),
 ];
 

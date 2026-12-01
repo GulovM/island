@@ -48,8 +48,10 @@ pub struct Online {
     /// Последняя загрузка календаря не удалась.
     pub calendar_failed: bool,
     pub speed: Speed,
-    /// Курсы валют НБТ для виджета на вкладке Today.
+    /// Курсы валют НБТ для виджета на вкладке Today (последние удачно полученные).
     pub rates: Option<Rates>,
+    /// Последнее обновление курсов не удалось: без `rates` — «нет связи», с ними — показан прошлый курс.
+    pub rates_failed: bool,
 }
 
 #[derive(Default)]
@@ -63,7 +65,6 @@ pub(super) struct State {
     pub(super) cal_key: String,
     pub(super) rates_at: Option<Instant>,
     pub(super) rates_busy: bool,
-    pub(super) rates_key: String,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -77,9 +78,14 @@ pub fn snapshot() -> Online {
     with(|s| s.snap.clone())
 }
 
-pub(super) fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
-    if let Err(e) = std::thread::Builder::new().name(name.into()).spawn(f) {
-        log::error(&format!("не удалось запустить поток {name}: {e}"));
+/// Запускает поток. `false` — не удалось (ошибка уже в журнале).
+pub(super) fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> bool {
+    match std::thread::Builder::new().name(name.into()).spawn(f) {
+        Ok(_) => true,
+        Err(e) => {
+            log::error(&format!("не удалось запустить поток {name}: {e}"));
+            false
+        }
     }
 }
 
