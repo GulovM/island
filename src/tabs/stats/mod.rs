@@ -46,6 +46,8 @@ mod gpu;
 
 mod procs;
 use procs::*;
+/// Название программы по пути к exe (FileDescription, иначе имя файла) — нужно и микшеру громкости.
+pub(crate) use procs::describe as exe_description;
 
 const GB: f32 = 1024.0 * 1024.0 * 1024.0;
 /// Значение `GetDriveTypeW` для встроенного накопителя (`DRIVE_FIXED`; константа лежит в фиче

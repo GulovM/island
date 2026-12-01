@@ -49,6 +49,8 @@ const N_POPUP_NOTIFS: u32 = 113;
 const N_COLLAPSED_PLAYER: u32 = 114;
 const N_COLLAPSED: u32 = 115;
 const N_COLLAPSED_TIME: u32 = 117;
+const N_SHOT_PREVIEW: u32 = 118;
+const N_HEADSET: u32 = 119;
 /// Занимает два номера подряд (27–28) — по числу `PALETTE_STYLES`.
 const N_PALETTE_STYLE: u32 = 27;
 /// Занимает три номера подряд (30–32) — по числу `SECTIONS`.
@@ -1260,6 +1262,25 @@ impl Settings {
             y += 20.0;
         }
         param_divider(cv, x, iw, &mut y);
+
+        // Капсула со снимком после PrtSc / Win+Shift+S: сохранить, закрепить, перетащить.
+        cv.text("Превью скриншота", Rect::new(x, y, iw - 40.0, 20.0), &f.body, txt());
+        let mut shot = self.cfg.screenshot_preview;
+        if ui.switch(cv, id(SETTINGS, N_SHOT_PREVIEW), Rect::new(rc.right() - 40.0, y + 2.0, 30.0, 16.0), &mut shot, true) {
+            self.cfg.screenshot_preview = shot;
+            self.changed = true;
+        }
+        y += 20.0;
+        param_divider(cv, x, iw, &mut y);
+
+        cv.text("Заряд наушников при подключении", Rect::new(x, y, iw - 40.0, 20.0), &f.body, txt());
+        let mut headset = self.cfg.headset_battery;
+        if ui.switch(cv, id(SETTINGS, N_HEADSET), Rect::new(rc.right() - 40.0, y + 2.0, 30.0, 16.0), &mut headset, true) {
+            self.cfg.headset_battery = headset;
+            self.changed = true;
+        }
+        y += 20.0;
+        param_divider(cv, x, iw, &mut y);
         y += 2.0;
 
         cv.text("ОБНОВЛЕНИЯ", Rect::new(x, y, iw, 11.0), &f.caps, dim());
@@ -1458,6 +1479,8 @@ mod tests {
             (N_COLLAPSED_PLAYER, 1),
             (N_COLLAPSED, 2),
             (N_COLLAPSED_TIME, 1),
+            (N_SHOT_PREVIEW, 1),
+            (N_HEADSET, 1),
             (N_PALETTE_STYLE, PALETTE_STYLES.len() as u32),
             (N_SECTION, SECTIONS.len() as u32),
             (N_MATERIAL, MATERIALS.len() as u32),

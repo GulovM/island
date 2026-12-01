@@ -66,8 +66,10 @@ pub struct Snapshot {
 mod audio_policy;
 mod bluetooth;
 mod devices;
+mod headset;
 mod meter;
 mod media;
+mod mixer;
 mod net;
 pub mod notif;
 mod volume;
@@ -75,7 +77,9 @@ mod wifi;
 mod winrt;
 
 pub use devices::{list, status, DevItem, ListKind};
+pub use headset::take_event as take_headset_event;
 pub use meter::AudioMeter;
+pub use mixer::{apps as mixer_apps, AppVol};
 pub use media::{Media, Timeline, ART};
 pub use net::{net_status, NetStatus};
 pub use notif::{Access as NotifAccess, SysNotif, ICON_PX as NOTIF_ICON_PX};
@@ -101,6 +105,10 @@ pub enum Cmd {
     BtAudio(String, bool),
     /// Сделать устройство вывода звука основным (id конечной точки).
     AudioDefault(String),
+    /// Громкость программы в микшере: ключ строки (`AppVol::key`) и значение 0..1.
+    AppVolume(String, f32),
+    /// Включить (`false`) или выключить (`true`) звук программы в микшере.
+    AppMute(String, bool),
     /// Полное обновление: радио, громкость, медиа.
     Refresh,
     /// Лёгкое обновление раз в секунду: громкость, медиа, Wi-Fi (и периодически радио).
@@ -221,7 +229,7 @@ pub fn start(hwnd: HWND) {
             let has_radios = batch.iter().any(|c| matches!(c, Cmd::Radios));
             let tick_radios = batch.iter().any(|c| matches!(c, Cmd::Tick)) && last_radios.elapsed() >= std::time::Duration::from_secs(2);
             let wants_radios = full || has_radios || tick_radios;
-            let has_fast = batch.iter().any(|c| matches!(c, Cmd::Volume(_) | Cmd::Brightness(_) | Cmd::Mute(_)));
+            let has_fast = batch.iter().any(|c| matches!(c, Cmd::Volume(_) | Cmd::Brightness(_) | Cmd::Mute(_) | Cmd::AppVolume(..) | Cmd::AppMute(..)));
             // Листание источников меняет только медиа: полный опрос (радио, громкость) не нужен.
             let needs_refresh = batch.iter().any(|c| {
                 !matches!(
@@ -229,6 +237,8 @@ pub fn start(hwnd: HWND) {
                     Cmd::Volume(_)
                         | Cmd::Brightness(_)
                         | Cmd::Mute(_)
+                        | Cmd::AppVolume(..)
+                        | Cmd::AppMute(..)
                         | Cmd::Net
                         | Cmd::Radios
                         | Cmd::BtConn
@@ -278,11 +288,18 @@ pub fn start(hwnd: HWND) {
             let last_volume = batch.iter().rposition(|c| matches!(c, Cmd::Volume(_)));
             let last_bright = batch.iter().rposition(|c| matches!(c, Cmd::Brightness(_)));
             let last_seek = batch.iter().rposition(|c| matches!(c, Cmd::Seek(_)));
+            // Ползунок программы в микшере тоже шлёт десятки значений: для каждой программы — последнее.
+            let app_volume = coalesce_app_volume(&batch);
             for (i, cmd) in batch.into_iter().enumerate() {
                 match cmd {
                     Cmd::Volume(_) if Some(i) != last_volume => {}
                     Cmd::Brightness(_) if Some(i) != last_bright => {}
                     Cmd::Seek(_) if Some(i) != last_seek => {}
+                    Cmd::AppVolume(key, v) => {
+                        if let Some(&(_, unmute)) = app_volume.iter().find(|(k, _)| *k == i) {
+                            unsafe { mixer::set_volume(&key, v, unmute) };
+                        }
+                    }
                     cmd => unsafe { run(cmd, &mut radio_access, &mut pending) },
                 }
             }
@@ -388,6 +405,29 @@ fn schedule_dnd_recheck() {
     });
 }
 
+/// Склейка ползунков микшера в пачке команд: для каждой программы выполняется только последнее
+/// `AppVolume`. Отброшенное ненулевое значение всё же снимало «без звука» — этот эффект переносится
+/// на оставшуюся команду (`true`), если после него не было явного `AppMute` той же программы.
+/// Возвращает индексы оставшихся команд с этим флагом.
+fn coalesce_app_volume(batch: &[Cmd]) -> Vec<(usize, bool)> {
+    let mut out = Vec::new();
+    for (i, c) in batch.iter().enumerate() {
+        let Cmd::AppVolume(key, _) = c else { continue };
+        if batch[i + 1..].iter().any(|c| matches!(c, Cmd::AppVolume(k, _) if k == key)) {
+            continue;
+        }
+        // Идём назад от оставшейся команды до явного AppMute или смены устройства вывода (после неё
+        // сессии программы — уже на другом устройстве): был ли по дороге ненулевой ползунок.
+        let unmute = batch[..i]
+            .iter()
+            .rev()
+            .take_while(|c| !matches!(c, Cmd::AppMute(k, _) if k == key) && !matches!(c, Cmd::AudioDefault(_) | Cmd::BtAudio(..)))
+            .any(|c| matches!(c, Cmd::AppVolume(k, v) if k == key && *v > 0.0));
+        out.push((i, unmute));
+    }
+    out
+}
+
 unsafe fn run(cmd: Cmd, radio_access: &mut bool, pending: &mut PendingRadios) {
     match cmd {
         Cmd::Tick | Cmd::Media | Cmd::Net | Cmd::Radios | Cmd::BtConn | Cmd::NotifRefresh | Cmd::DndRefresh => {}
@@ -411,7 +451,12 @@ unsafe fn run(cmd: Cmd, radio_access: &mut bool, pending: &mut PendingRadios) {
         Cmd::Refresh => watch_volume(),
         Cmd::List(ListKind::Wifi) => store_list(ListKind::Wifi, wifi_networks(true)),
         Cmd::List(ListKind::Bluetooth) => store_list(ListKind::Bluetooth, bluetooth_devices()),
-        Cmd::List(ListKind::Audio) => store_list(ListKind::Audio, audio_devices()),
+        Cmd::List(ListKind::Audio) => {
+            store_list(ListKind::Audio, audio_devices());
+            mixer::refresh();
+        }
+        Cmd::AppVolume(key, v) => mixer::set_volume(&key, v, false),
+        Cmd::AppMute(key, m) => mixer::set_mute(&key, m),
         Cmd::WifiConnect(ssid, profile) => wifi_spawn(ssid, Some(profile), None),
         Cmd::WifiJoin(ssid, params, key) => wifi_spawn(ssid, None, Some((params, key))),
         Cmd::WifiDisconnect => wifi_disconnect(),
@@ -752,6 +797,31 @@ unsafe fn refresh(full: bool, access: &mut bool, pending: &mut PendingRadios) {
 mod tests {
     use std::time::{Duration, Instant};
     use super::*;
+
+    fn vol(k: &str, v: f32) -> Cmd {
+        Cmd::AppVolume(k.into(), v)
+    }
+
+    #[test]
+    fn app_volume_keeps_last_per_program_and_carries_unmute() {
+        // a: 0.4 → 0.0 — остаётся последняя (ноль), но «без звука» снимается, как при пошаговом выполнении.
+        let batch = [vol("a", 0.4), vol("b", 0.0), vol("a", 0.0)];
+        assert_eq!(coalesce_app_volume(&batch), [(1, false), (2, true)]);
+    }
+
+    #[test]
+    fn explicit_mute_after_positive_volume_wins() {
+        let batch = [vol("a", 0.4), Cmd::AppMute("a".into(), true), vol("a", 0.0)];
+        assert_eq!(coalesce_app_volume(&batch), [(2, false)]);
+        let other = [vol("a", 0.4), Cmd::AppMute("b".into(), true), vol("a", 0.0)];
+        assert_eq!(coalesce_app_volume(&other), [(2, true)]);
+    }
+
+    #[test]
+    fn output_change_stops_carrying_unmute() {
+        let batch = [vol("a", 0.4), Cmd::AudioDefault("Y".into()), vol("a", 0.0)];
+        assert_eq!(coalesce_app_volume(&batch), [(2, false)]);
+    }
 
     #[test]
     fn pending_radios_holds_expected_until_match_or_expiry() {

@@ -15,8 +15,14 @@ unsafe fn factory() -> Option<IWICImagingFactory> {
     CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()
 }
 
-/// Сохраняет BGRA-пиксели как PNG (альфа берётся как есть: для снимков экрана она 255).
+/// Сохраняет BGRA-пиксели как PNG (альфа берётся как есть: для снимков экрана она 255) и шифрует файл.
 pub unsafe fn save_png(path: &Path, w: u32, h: u32, bgra: &[u8]) -> Option<()> {
+    write_png(path, w, h, bgra)?;
+    seal_file(path)
+}
+
+/// Как [`save_png`], но без шифрования: файл для других программ (перетаскивание, «Сохранить»).
+pub unsafe fn write_png(path: &Path, w: u32, h: u32, bgra: &[u8]) -> Option<()> {
     if bgra.len() < (w * h * 4) as usize {
         return None;
     }
@@ -41,7 +47,7 @@ pub unsafe fn save_png(path: &Path, w: u32, h: u32, bgra: &[u8]) -> Option<()> {
     drop(frame);
     drop(enc);
     drop(stream);
-    seal_file(path)
+    Some(())
 }
 
 /// Шифрует PNG на месте (DPAPI). Уже зашифрованный файл не трогает.

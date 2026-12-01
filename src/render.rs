@@ -265,10 +265,7 @@ impl App {
             }
             let (fw, fh) = match slot {
                 Slot::Mini => live::MINI,
-                Slot::Toast => match self.live.display_toast() {
-                    Some(live::Toast::Notice) => live::TOAST_NOTICE,
-                    _ => live::TOAST,
-                },
+                Slot::Toast => self.live.display_toast().map_or(live::TOAST, |t| t.dims()),
                 Slot::Face => {
                     if self.live_form() == live::Form::Mini {
                         (live::MINI.0.max(self.collapsed().0), live::MINI.1.max(self.collapsed().1))

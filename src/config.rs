@@ -95,6 +95,15 @@ auto_update = 0
 # (раскрытый остров остаётся на скриншотах всегда); 0 — не прятать. Меняется и в Настройках.
 hide_on_screenshot = 1
 
+# 1 — после PrtSc или Win+Shift+S снимок показывается в капсуле под чёлкой: сохранить в
+# «Изображения\Screenshots», закрепить в «Быстром доступе» или перетащить наружу; 0 — не показывать.
+# Меняется и в Настройках.
+screenshot_preview = 1
+
+# 1 — при подключении Bluetooth-наушников с известным зарядом показывать короткое уведомление
+# с процентом; 0 — не показывать. Меняется и в Настройках.
+headset_battery = 1
+
 # Через сколько мс после ухода курсора остров сворачивается
 leave_delay_ms = 220
 
@@ -120,12 +129,20 @@ hotkey = "ctrl+alt+space"
 # прямо в разделе (кнопка «Назначить горячую клавишу»); "" — не назначена
 quick_hotkey = ""
 
+# Глобальная горячая клавиша пипетки: цвет под курсором копируется как #RRGGBB (клик — взять,
+# Esc или правый клик — отмена). Пипетка есть и в меню трея и плиткой на вкладке Controls; "" — без клавиши
+picker_hotkey = ""
+
 # Папка с обоями для вкладки Wallpaper (по умолчанию «Изображения» пользователя)
 # wallpaper_dir = "D:/Pictures/Wallpapers"
 
 # Город для погоды на вкладке Today (Open-Meteo, ключ не нужен), например "Москва".
 # Пусто — город определяется по IP. Меняется и прямо в острове: клик по карточке погоды.
 weather_city = ""
+
+# Валюты для виджета «Курсы валют» на вкладке Today (официальный курс Нацбанка Таджикистана, nbt.tj,
+# к сомони). Коды ISO через запятую, до трёх, например "USD,EUR,RUB".
+rates = "USD,EUR,RUB"
 
 # Циферблат часов на вкладке Today, 0–5 (переключается стрелками на карточке часов).
 clock_style = 0
@@ -301,6 +318,10 @@ pub struct Config {
     pub auto_update: bool,
     /// Прятать свёрнутый остров на время скриншота (PrtSc, Win+Shift+S). Раскрытый остров виден всегда.
     pub hide_on_screenshot: bool,
+    /// Капсула превью после скриншота (сохранить, закрепить, перетащить).
+    pub screenshot_preview: bool,
+    /// Уведомление с зарядом при подключении Bluetooth-наушников.
+    pub headset_battery: bool,
     pub leave_delay_ms: u32,
     pub env_poll_ms: u32,
     pub collapsed: (f32, f32),
@@ -326,6 +347,10 @@ pub struct Config {
     pub hotkey: String,
     /// Горячая клавиша раздела «Быстрый доступ»; пустая — не назначена.
     pub quick_hotkey: String,
+    /// Горячая клавиша пипетки цвета; пустая — не назначена.
+    pub picker_hotkey: String,
+    /// Коды валют для виджета курсов (НБТ), до трёх.
+    pub rates: Vec<String>,
     /// Медиа-индикация (мини-плеер и боковые волны) в свёрнутой форме, пока играет музыка.
     pub live_media: bool,
     /// Мини-плеер (обложка, трек, прогресс) в свёрнутой чёлке во время воспроизведения музыки.
@@ -360,6 +385,8 @@ impl Default for Config {
             todo_clean_done: false,
             auto_update: false,
             hide_on_screenshot: true,
+            screenshot_preview: true,
+            headset_battery: true,
             leave_delay_ms: 220,
             env_poll_ms: 400,
             collapsed: (180.0, 24.0),
@@ -375,6 +402,8 @@ impl Default for Config {
             free_layout: false,
             hotkey: "ctrl+alt+space".into(),
             quick_hotkey: String::new(),
+            picker_hotkey: String::new(),
+            rates: default_rates(),
             live_media: true,
             collapsed_player: true,
             live_toasts: true,
@@ -489,10 +518,33 @@ fn save_updates(cfg: &Config) -> Vec<(&'static str, String)> {
         ("auto_update", (cfg.auto_update as u8).to_string()),
         ("free_layout", (cfg.free_layout as u8).to_string()),
         ("hide_on_screenshot", (cfg.hide_on_screenshot as u8).to_string()),
+        ("screenshot_preview", (cfg.screenshot_preview as u8).to_string()),
+        ("headset_battery", (cfg.headset_battery as u8).to_string()),
         ("collapsed_player", (cfg.collapsed_player as u8).to_string()),
         ("popup_notifications", (cfg.popup_notifications as u8).to_string()),
     ];
     updates.to_vec()
+}
+
+/// Валюты виджета курсов по умолчанию.
+pub fn default_rates() -> Vec<String> {
+    vec!["USD".into(), "EUR".into(), "RUB".into()]
+}
+
+/// «usd, eur ,rub» → `["USD", "EUR", "RUB"]`: только трёхбуквенные коды, без повторов, не больше трёх.
+/// Пустой или неверный список — валюты по умолчанию.
+pub fn parse_rates(s: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for code in s.split([',', ' ', ';']).map(|c| c.trim().to_ascii_uppercase()) {
+        if code.len() == 3 && code.bytes().all(|b| b.is_ascii_uppercase()) && !out.contains(&code) && out.len() < 3 {
+            out.push(code);
+        }
+    }
+    if out.is_empty() {
+        default_rates()
+    } else {
+        out
+    }
 }
 
 /// Ключи раскладки виджетов в `config.toml` по номеру вкладки (Controls, Today, Stats).
@@ -743,6 +795,8 @@ fn migrate(path: &std::path::Path, text: &str, cfg: &Config) {
         "auto_update",
         "free_layout",
         "hide_on_screenshot",
+        "screenshot_preview",
+        "headset_battery",
         "collapsed_player",
         "popup_notifications",
     ];
@@ -811,6 +865,9 @@ pub fn parse(text: &str) -> Config {
             ("", "auto_update", Value::Num(v)) => cfg.auto_update = v != 0.0,
             ("", "free_layout", Value::Num(v)) => cfg.free_layout = v != 0.0,
             ("", "hide_on_screenshot", Value::Num(v)) => cfg.hide_on_screenshot = v != 0.0,
+            ("", "screenshot_preview", Value::Num(v)) => cfg.screenshot_preview = v != 0.0,
+            ("", "headset_battery", Value::Num(v)) => cfg.headset_battery = v != 0.0,
+            ("", "rates", Value::Str(s)) => cfg.rates = parse_rates(&s),
             ("", "corner_radius", Value::Num(v)) => cfg.corner_radius = (v as f32).clamp(0.0, MAX_RADIUS),
             ("", "glass", Value::Num(v)) => cfg.glass = v != 0.0,
             ("", "glass_opacity", Value::Num(v)) => cfg.glass_opacity = (v as f32).clamp(0.0, 100.0),
@@ -871,6 +928,12 @@ pub fn parse(text: &str) -> Config {
                     log::error(&format!("config.toml:{}: неверная горячая клавиша «{s}»", n + 1));
                 }
                 cfg.quick_hotkey = s;
+            }
+            ("", "picker_hotkey", Value::Str(s)) => {
+                if !s.is_empty() && parse_hotkey(&s).is_none() {
+                    log::error(&format!("config.toml:{}: неверная горячая клавиша «{s}»", n + 1));
+                }
+                cfg.picker_hotkey = s;
             }
             ("", "wallpaper_dir", Value::Str(s)) => cfg.wallpaper_dir = Some(s).filter(|d| !d.is_empty()),
             ("keys", k, Value::Str(s)) => cfg.keys.push((k.to_string(), s)),
@@ -1393,6 +1456,22 @@ gmail = \"https://mail.google.com\"
         assert!(!parse("glass = false\n").glass);
         // Неизвестное/нечисловое значение не перезаписывает значение по умолчанию
         assert!(parse("glass = \"yes\"\n").glass);
+    }
+
+    #[test]
+    fn new_tool_keys_parse_with_defaults() {
+        let d = Config::default();
+        assert!(d.screenshot_preview && d.headset_battery);
+        assert!(d.picker_hotkey.is_empty());
+        assert_eq!(d.rates, ["USD", "EUR", "RUB"]);
+        let c = parse("screenshot_preview = 0\nheadset_battery = 0\npicker_hotkey = \"ctrl+alt+c\"\nrates = \"cny, usd,usd,x,EURO,kzt,rub\"\n");
+        assert!(!c.screenshot_preview && !c.headset_battery);
+        assert_eq!(c.picker_hotkey, "ctrl+alt+c");
+        assert_eq!(c.rates, ["CNY", "USD", "KZT"]);
+        assert_eq!(parse("rates = \"\"\n").rates, ["USD", "EUR", "RUB"]);
+        let t = parse(DEFAULT_TEMPLATE);
+        assert!(t.screenshot_preview && t.headset_battery);
+        assert_eq!(t.rates, ["USD", "EUR", "RUB"]);
     }
 
     #[test]

@@ -106,7 +106,9 @@ pub(super) struct Paired {
 /// Bluetooth каждую секунду.
 static PAIRED: Mutex<Option<(Vec<Paired>, Instant)>> = Mutex::new(None);
 
-unsafe fn query_paired(sel: &windows::core::HSTRING, le: bool, out: &mut Vec<Paired>) {
+/// `dedup` — пропускать BLE-записи двухрежимных устройств, уже найденных как классические (для списка);
+/// без него в выдаче есть оба идентификатора, по которым приходят события наблюдателей.
+unsafe fn query_paired(sel: &windows::core::HSTRING, le: bool, dedup: bool, out: &mut Vec<Paired>) {
     use windows::core::{Interface, HSTRING};
     use windows::Devices::Enumeration::DeviceInformation;
     use windows::Foundation::IReference;
@@ -129,7 +131,8 @@ unsafe fn query_paired(sel: &windows::core::HSTRING, le: bool, out: &mut Vec<Pai
             continue;
         }
         // Двухрежимные устройства попадают и в классический, и в BLE-список — не дублируем.
-        if le
+        if dedup
+            && le
             && out.iter().any(|p| {
                 (!container.is_empty() && p.container == container) || p.name.eq_ignore_ascii_case(&name)
             })
@@ -140,19 +143,30 @@ unsafe fn query_paired(sel: &windows::core::HSTRING, le: bool, out: &mut Vec<Pai
     }
 }
 
-unsafe fn paired_bt() -> Vec<Paired> {
+unsafe fn query_all_paired(dedup: bool) -> Vec<Paired> {
     use windows::Devices::Bluetooth::{BluetoothDevice, BluetoothLEDevice};
     let mut out = Vec::new();
     if let Ok(sel) = BluetoothDevice::GetDeviceSelectorFromPairingState(true) {
-        query_paired(&sel, false, &mut out);
+        query_paired(&sel, false, dedup, &mut out);
     }
     if let Ok(sel) = BluetoothLEDevice::GetDeviceSelectorFromPairingState(true) {
-        query_paired(&sel, true, &mut out);
+        query_paired(&sel, true, dedup, &mut out);
     }
+    out
+}
+
+unsafe fn paired_bt() -> Vec<Paired> {
+    let out = query_all_paired(true);
     if let Ok(mut p) = PAIRED.lock() {
         *p = Some((out.clone(), Instant::now()));
     }
     out
+}
+
+/// Все сопряжённые записи без склейки двухрежимных устройств: и классический, и BLE-идентификатор
+/// одного устройства. Нужен, чтобы найти устройство по идентификатору из любого наблюдателя.
+pub(super) unsafe fn paired_all_ids() -> Vec<Paired> {
+    query_all_paired(false)
 }
 
 /// Сопряжённые устройства из кэша (не старше минуты).
@@ -275,11 +289,15 @@ pub(super) unsafe fn bluetooth_devices() -> Vec<DevItem> {
                 .unwrap_or(false)
         };
         let sub = match (connected, container.is_empty()) {
-            (true, _) => "Подключено",
-            (false, false) => "Сопряжено • нажмите, чтобы подключить",
-            (false, true) => "Сопряжено • подключение в Параметрах",
-        }
-        .to_string();
+            // У подключённых наушников — заряд, если они его сообщают.
+            (true, false) => match super::headset::battery_of(&container) {
+                Some(p) => format!("{} • {p}%", crate::i18n::tr("Подключено")),
+                None => "Подключено".to_string(),
+            },
+            (true, true) => "Подключено".to_string(),
+            (false, false) => "Сопряжено • нажмите, чтобы подключить".to_string(),
+            (false, true) => "Сопряжено • подключение в Параметрах".to_string(),
+        };
         out.push(DevItem { id: p.id, name: p.name, sub, active: connected, extra: container });
     }
     out.sort_by_key(|d| (std::cmp::Reverse(d.active), d.name.to_lowercase()));
@@ -290,6 +308,10 @@ pub(super) unsafe fn bluetooth_devices() -> Vec<DevItem> {
 struct BtConnState {
     classic: HashSet<String>,
     le: HashSet<String>,
+    /// Начальный перебор наблюдателя закончился: дальнейшие `Added` — новые подключения
+    /// (о них можно сообщить зарядом), а не устройства, подключённые до запуска.
+    classic_ready: bool,
+    le_ready: bool,
     watchers: Vec<windows::Devices::Enumeration::DeviceWatcher>,
 }
 
@@ -310,9 +332,12 @@ fn update_bt_conn(id: &windows::core::HSTRING, is_le: bool, add: bool) {
     let changed = if let Ok(mut g) = BT_CONN.lock() {
         let st = g.get_or_insert_with(BtConnState::default);
         let before = !st.classic.is_empty() || !st.le.is_empty();
+        let ready = if is_le { st.le_ready } else { st.classic_ready };
         let set = if is_le { &mut st.le } else { &mut st.classic };
         if add {
-            set.insert(id);
+            if set.insert(id.clone()) && ready {
+                super::headset::on_connected(id);
+            }
         } else {
             set.remove(&id);
         }
@@ -347,7 +372,15 @@ unsafe fn spawn_bt_watcher(aqs: windows::core::HSTRING, is_le: bool) -> Option<w
         }
         Ok(())
     }));
-    let _ = w.EnumerationCompleted(&TypedEventHandler::<DeviceWatcher, windows::core::IInspectable>::new(|_, _| {
+    let _ = w.EnumerationCompleted(&TypedEventHandler::<DeviceWatcher, windows::core::IInspectable>::new(move |_, _| {
+        if let Ok(mut g) = BT_CONN.lock() {
+            let st = g.get_or_insert_with(BtConnState::default);
+            if is_le {
+                st.le_ready = true;
+            } else {
+                st.classic_ready = true;
+            }
+        }
         send(Cmd::BtConn);
         Ok(())
     }));
@@ -379,6 +412,8 @@ pub(super) unsafe fn ensure_bt_watch() {
         let st = g.get_or_insert_with(BtConnState::default);
         st.classic.clear();
         st.le.clear();
+        st.classic_ready = false;
+        st.le_ready = false;
         std::mem::take(&mut st.watchers)
     } else {
         Vec::new()

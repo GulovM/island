@@ -1,6 +1,6 @@
 # Privacy Policy — Kite Island
 
-Last updated: 2026-11-18
+Last updated: 2026-11-30
 
 Kite Island is a desktop program for Windows 10 and Windows 11 that shows a dynamic island at the top of the screen. It displays quick controls, notifications, calendar, weather, timer, system status and media playback. This policy explains which data the program uses, where it is stored, and how it is shared.
 
@@ -24,8 +24,9 @@ Contact: gulovmuhsin121@gmail.com
 | Weather services | City coordinates | To show the weather forecast |
 | GitHub | Request for the latest release at `api.github.com/repos/GulovM/island/releases/latest` (IP address, program version, and reading the release `body` changelog notes) | To check for program updates and display "What's new" release notes |
 | Speed test service | Test data transfer | To run the speed test you start yourself |
+| National Bank of Tajikistan (`nbt.tj`, optional) | Request for the public daily exchange-rate list (IP address and the date) | To show exchange rates in the Exchange rates widget, only while that widget is on the Today tab |
 
-On your computer, Kite Island also reads the media information (`SMTC` / audio meter) that Windows exposes for the current media session, Windows clipboard entries (text, links, images, and copied file paths via `CF_HDROP`) for the Clipboard tab, and, if you grant access in Windows, the Windows system notifications (`UserNotificationListener`) so you can view them in the Notification Center and popup capsules. Clipboard contents, notification contents, app rules (`notif_rules.txt`) and read state (`notif_read.txt`) stay strictly local on your device and are never sent over the network.
+On your computer, Kite Island also reads the media information (`SMTC` / audio meter) that Windows exposes for the current media session, Windows clipboard entries (text, links, images, and copied file paths via `CF_HDROP`) for the Clipboard tab, and, if you grant access in Windows, the Windows system notifications (`UserNotificationListener`) so you can view them in the Notification Center and popup capsules. Screenshots captured with `PrtSc` / `Win+Shift+S` are kept as one temporary PNG in `%TEMP%\Kite Island Screenshots` (replaced by the next screenshot) so the preview capsule can save or drag it; a copy goes to `Pictures\Screenshots` only when you press "Save" or pin it. The color picker reads the screen pixel under the cursor only while it is open. Clipboard contents, notification contents, app rules (`notif_rules.txt`) and read state (`notif_read.txt`) stay strictly local on your device and are never sent over the network.
 
 ## 3. How data is used
 
@@ -49,7 +50,7 @@ Kite Island sends data only to the services listed in section 2, and only for th
 
 - You choose whether to connect Google, Apple iCloud, any calendar link, or Windows notification access. You can disconnect any calendar account in the program settings (disconnecting deletes stored tokens, passwords and caches from your computer) and disable Windows notification access in Windows Privacy settings or inside Kite Island.
 - You can also remove access at any time at https://myaccount.google.com/permissions (Google) or in your Apple ID settings (Apple).
-- To delete all Kite Island data, remove `%APPDATA%\island` under your Windows user profile and uninstall the program.
+- To delete all Kite Island data, remove `%APPDATA%\island` and the temporary screenshot folder `%TEMP%\Kite Island Screenshots` under your Windows user profile and uninstall the program.
 
 ## 7. Children
 
@@ -112,7 +113,7 @@ Kite Island отправляет данные только сервисам из
 
 - Вы сами решаете, подключать ли Google, Apple iCloud, ссылку на календарь или доступ к уведомлениям Windows. Любой аккаунт календаря можно отключить в настройках программы (при отключении токены, пароли и кэш удаляются с вашего компьютера), а доступ к уведомлениям — в параметрах конфиденциальности Windows.
 - Доступ можно отозвать в любой момент: https://myaccount.google.com/permissions (Google) или в настройках Apple ID (Apple).
-- Чтобы удалить все данные Kite Island, удалите папку `%APPDATA%\island` в профиле пользователя Windows и удалите программу.
+- Чтобы удалить все данные Kite Island, удалите папки `%APPDATA%\island` и `%TEMP%\Kite Island Screenshots` (временный снимок для превью) в профиле пользователя Windows и удалите программу.
 
 ## 7. Дети
 

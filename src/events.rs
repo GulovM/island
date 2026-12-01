@@ -39,16 +39,22 @@ impl App {
     /// Обрабатывает событие, возвращает `true`, если нужна перерисовка.
     pub(crate) unsafe fn handle(&mut self, e: Ev) -> bool {
         match e {
-            Ev::Move => self.on_move(),
+            Ev::Move => {
+                let shot = !self.expanded && self.on_shot_move();
+                self.on_move() || shot
+            }
             Ev::MouseLeft => {
                 self.hover_suppress_until = None;
                 let drop_hover_changed = !self.expanded && self.live.set_timer_drop_hover(false);
-                let redraw = (!self.expanded && self.live.is_notice()) || drop_hover_changed;
+                let redraw = (!self.expanded && (self.live.is_notice() || self.live.shot().is_some())) || drop_hover_changed;
                 self.check_hover();
                 redraw
             }
             Ev::LeaveTimer => self.on_leave_timer(),
             Ev::Down(x, y) => {
+                if let Some(hit) = self.shot_hit(x, y) {
+                    return self.on_shot_down(hit, x, y);
+                }
                 if self.hits_toast_close(x, y) {
                     self.tabs.stop_alarm();
                     self.dismiss_toast();
@@ -94,10 +100,12 @@ impl App {
                 if was_notice && !self.expanded && self.live.is_notice() && self.cursor_in_toast() {
                     return self.activate_toast_notice();
                 }
+                self.on_shot_up();
                 true
             }
             Ev::CaptureLost => {
                 self.notice_pressed = false;
+                self.tools.clear_shot_press();
                 self.ui.down = false;
                 self.ui.pressed = false;
                 self.press_pos = None;
@@ -175,12 +183,20 @@ impl App {
             Ev::Tray(_) => false,
             Ev::Hot(h) => self.on_hot(h),
             Ev::Hotkey(id) if id == QUICK_HOTKEY_ID => self.on_quick_hotkey(),
+            Ev::Hotkey(id) if id == crate::tools::PICKER_HOTKEY_ID => self.start_picker(),
+            Ev::Pick => self.on_pick(),
+            Ev::PickTimeout => self.cancel_picker(),
             Ev::Hotkey(_) => self.on_hotkey(),
-            Ev::Shot => self.on_shot(),
+            Ev::Shot => {
+                self.arm_shot_preview();
+                self.on_shot()
+            }
             Ev::Display => self.reconfigure(),
             Ev::Resume => self.on_resume(),
             Ev::Lock => {
                 self.locked = true;
+                // Пипетка на заблокированном экране не нужна: хуки снимаем сразу.
+                self.cancel_picker();
                 self.on_lock()
             }
             Ev::Unlock => {
@@ -254,8 +270,13 @@ impl App {
                     }
                 }
                 let net = (self.face.sync_net() | self.face.sync_snapshot(&snap)) && self.face.visible();
+                let shot = self.take_ready_shot();
+                let headset = match bg::take_headset_event() {
+                    Some((name, pct)) if !popup_shown && !shot => self.show_headset(name, pct),
+                    _ => false,
+                };
                 // Проверка или скачивание обновления закончились — страница настроек перерисуется.
-                tab || media || net || popup_shown || dnd_dirty || (self.expanded && (self.settings_open || self.notifications_open))
+                tab || media || net || popup_shown || dnd_dirty || shot || headset || (self.expanded && (self.settings_open || self.notifications_open))
             }
             Ev::UpdateTimer => {
                 update::hourly(self.cfg.auto_update);
@@ -301,8 +322,8 @@ impl App {
                     SetTimer(Some(self.hwnd), TOAST_TIMER, 400, None);
                     return false;
                 }
-                // Пока курсор на всплывающем уведомлении, не прячем его прямо под мышью.
-                if self.live.is_notice() && !self.expanded && self.cursor_in_toast() {
+                // Пока курсор на всплывающем уведомлении или превью скриншота, не прячем его прямо под мышью.
+                if (self.live.is_notice() || self.live.shot().is_some()) && !self.expanded && self.cursor_in_toast() {
                     SetTimer(Some(self.hwnd), TOAST_TIMER, 500, None);
                     return false;
                 }
@@ -318,7 +339,7 @@ impl App {
                 self.collapsed_wave_on() || self.live_form() == live::Form::Mini || self.live.timer().is_some()
             }
             Ev::RightClick(px, py) => {
-                if !self.expanded && self.hits_toast_notice(px, py) {
+                if !self.expanded && (self.hits_toast_notice(px, py) || self.shot_hit(px, py).is_some()) {
                     return self.dismiss_toast();
                 }
                 if self.expanded && self.notifications_open && (py as f32 / self.scale) > TAB_TOP + TAB_H {
@@ -380,6 +401,16 @@ impl App {
         if !has_files && !has_text && !sys::clipboard_has_image() {
             return false;
         }
+        // Snipping Tool кладёт рядом с картинкой и файл: превью скриншота не должно от этого зависеть.
+        if (has_files || has_text) && self.shot_waiting() && sys::clipboard_has_image() {
+            for _ in 0..5 {
+                if let Some((w, h, px)) = sys::clipboard_image(self.hwnd) {
+                    self.on_clipboard_shot(w, h, &px);
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+        }
         if has_files {
             let mut files = None;
             for _ in 0..5 {
@@ -414,6 +445,7 @@ impl App {
         }
         for _ in 0..5 {
             if let Some((w, h, px)) = sys::clipboard_image(self.hwnd) {
+                self.on_clipboard_shot(w, h, &px);
                 self.tabs.on_clipboard_image(w, h, px);
                 break;
             }

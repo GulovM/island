@@ -115,7 +115,7 @@ impl App {
                 return true;
             }
         }
-        if y < TAB_TOP || y > TAB_TOP + TAB_H {
+        if !(TAB_TOP..=TAB_TOP + TAB_H).contains(&y) {
             return false;
         }
         for (i, (tx, tw)) in self.tab_rects().iter().enumerate() {
