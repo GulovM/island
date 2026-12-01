@@ -207,6 +207,7 @@ impl App {
         if !self.cfg.live_toasts || popup_blocks || self.expanded || strip_blocks || self.hidden || self.gfx.is_none() {
             return false;
         }
+        self.before_toast(t);
         self.live.show(t);
         SetTimer(Some(self.hwnd), TOAST_TIMER, t.lifetime().as_millis() as u32, None);
         if t.steals_focus() {
@@ -222,6 +223,7 @@ impl App {
         if !self.cfg.live_toasts || !self.cfg.popup_notifications || self.expanded || self.hidden || self.gfx.is_none() {
             return false;
         }
+        self.before_toast(live::Toast::Notice);
         self.live.show_notice(p);
         SetTimer(Some(self.hwnd), TOAST_TIMER, live::Toast::Notice.lifetime().as_millis() as u32, None);
         self.retarget();
@@ -994,6 +996,7 @@ impl App {
         if !popup || !self.cfg.live_toasts || !self.cfg.popup_notifications || self.expanded || self.hidden || self.gfx.is_none() {
             return false;
         }
+        self.before_toast(live::Toast::Event);
         self.live.show_event(n.title, n.tag);
         self.show_toast(live::Toast::Event)
     }

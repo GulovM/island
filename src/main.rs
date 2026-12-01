@@ -191,7 +191,7 @@ fn main() {
         return;
     }
     // Временные снимки прошлого сеанса: их превью уже нет.
-    tools::clean_shots(None);
+    tools::clean_shots();
     if let Err(e) = run() {
         log::error(&format!("фатальная ошибка: {e}"));
     }

@@ -35,8 +35,10 @@ pub(super) fn visible(items: &[Rate], codes: &[String]) -> Vec<Rate> {
 }
 
 /// Направление изменения: `Some(true)` — вырос, `Some(false)` — упал, `None` — не изменился.
+/// Банк публикует четыре знака, а после деления на номинал 100 шаг курса — 0.000001; порог ниже
+/// этого шага, но выше погрешности вычитания чисел с плавающей точкой.
 pub(super) fn trend(delta: f64) -> Option<bool> {
-    (delta.abs() >= 0.000_05).then_some(delta > 0.0)
+    (delta.abs() >= 1e-9).then_some(delta > 0.0)
 }
 
 impl Today {
@@ -138,7 +140,10 @@ mod tests {
         assert_eq!(format_rate(123.456), "123.46");
         assert_eq!(format_rate(0.000772), "0.000772");
         assert_eq!(trend(0.0), None);
-        assert_eq!(trend(0.00001), None);
+        // Шум вычитания — не изменение; шаг сума (0.0772/100 − 0.0771/100) — изменение.
+        assert_eq!(trend(9.2576 - 9.2576), None);
+        assert_eq!(trend(4e-16), None);
+        assert_eq!(trend(0.0772 / 100.0 - 0.0771 / 100.0), Some(true));
         assert_eq!(trend(0.01), Some(true));
         assert_eq!(trend(-0.01), Some(false));
     }

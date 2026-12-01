@@ -416,11 +416,12 @@ fn coalesce_app_volume(batch: &[Cmd]) -> Vec<(usize, bool)> {
         if batch[i + 1..].iter().any(|c| matches!(c, Cmd::AppVolume(k, _) if k == key)) {
             continue;
         }
-        // Идём назад от оставшейся команды до явного AppMute: был ли по дороге ненулевой ползунок.
+        // Идём назад от оставшейся команды до явного AppMute или смены устройства вывода (после неё
+        // сессии программы — уже на другом устройстве): был ли по дороге ненулевой ползунок.
         let unmute = batch[..i]
             .iter()
             .rev()
-            .take_while(|c| !matches!(c, Cmd::AppMute(k, _) if k == key))
+            .take_while(|c| !matches!(c, Cmd::AppMute(k, _) if k == key) && !matches!(c, Cmd::AudioDefault(_) | Cmd::BtAudio(..)))
             .any(|c| matches!(c, Cmd::AppVolume(k, v) if k == key && *v > 0.0));
         out.push((i, unmute));
     }
@@ -814,6 +815,12 @@ mod tests {
         assert_eq!(coalesce_app_volume(&batch), [(2, false)]);
         let other = [vol("a", 0.4), Cmd::AppMute("b".into(), true), vol("a", 0.0)];
         assert_eq!(coalesce_app_volume(&other), [(2, true)]);
+    }
+
+    #[test]
+    fn output_change_stops_carrying_unmute() {
+        let batch = [vol("a", 0.4), Cmd::AudioDefault("Y".into()), vol("a", 0.0)];
+        assert_eq!(coalesce_app_volume(&batch), [(2, false)]);
     }
 
     #[test]

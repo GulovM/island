@@ -5,9 +5,11 @@
 //! изображение в буфере обмена в течение `SHOT_ARM` считается снимком. Миниатюра и PNG без
 //! шифрования готовятся в фоновом потоке (файл во временной папке — его можно перетащить наружу),
 //! затем под чёлкой появляется капсула: «Сохранить» (копия в «Изображения\Screenshots»),
-//! «В быстрый доступ», × и перетаскивание миниатюры. У каждого снимка своё имя файла и номер
-//! поколения: поздно закончивший старый снимок не подменит новый. Временный файл удаляется, когда
-//! превью закрыли (если его не открыли и не перетащили), когда появился следующий снимок и при запуске.
+//! «В быстрый доступ», × и перетаскивание миниатюры. Каждый снимок резервирует своё имя файла
+//! (создание с `create_new`) и получает номер поколения: поздно закончивший старый снимок не подменит
+//! новый и не тронет чужой файл. Временный файл удаляется, когда превью закрыли или сменили другим
+//! тостом (если его не открыли и не перетащили), когда показан следующий снимок и при запуске.
+//! Папку целиком чистит только запуск: во время работы удаляются лишь отслужившие файлы.
 //!
 //! **Пипетка.** Низкоуровневые хуки мыши и клавиатуры ставятся только на время выбора и только
 //! когда её тост виден: движение мыши обновляет цвет, клик (его хук съедает) копирует `#RRGGBB`,
@@ -54,6 +56,8 @@ pub(crate) struct Tools {
     /// Временный файл текущего снимка открыли или перетащили наружу: не удалять его при закрытии
     /// превью (программа-получатель может читать его позже). Уберётся при следующем снимке или запуске.
     shot_keep: bool,
+    /// Файл последнего показанного превью: его удалит следующее превью (если раньше не удалили).
+    shot_current: Option<PathBuf>,
     /// Пипетка: последний показанный цвет.
     pick_rgb: u32,
 }
@@ -78,25 +82,23 @@ fn shot_dir() -> PathBuf {
     std::env::temp_dir().join("Kite Island Screenshots")
 }
 
-/// Удаляет из временной папки всё, кроме `keep`. При запуске — всё: превью прошлого сеанса уже нет.
-pub(crate) fn clean_shots(keep: Option<&Path>) {
+/// Очищает временную папку при запуске: превью прошлого сеанса уже нет, а потоки снимков ещё не
+/// запущены. Во время работы папку целиком не чистим — там могут быть файлы ещё не опубликованных снимков.
+pub(crate) fn clean_shots() {
     let Ok(rd) = std::fs::read_dir(shot_dir()) else { return };
     for e in rd.flatten() {
-        let p = e.path();
-        if keep != Some(p.as_path()) {
-            let _ = std::fs::remove_file(&p);
-        }
+        let _ = std::fs::remove_file(e.path());
     }
 }
 
-/// Свободное имя в `dir`: «имя.png», затем «имя (2).png», «имя (3).png»…
-fn unique_path(dir: &Path, name: &str) -> PathBuf {
-    let first = dir.join(name);
-    if !first.exists() {
-        return first;
-    }
+/// Резервирует свободное имя в `dir`: «имя.png», затем «имя (2).png»… Файл создаётся сразу
+/// (`create_new` — атомарно), поэтому два одновременных снимка не получат один путь.
+fn reserve_path(dir: &Path, name: &str) -> Option<PathBuf> {
     let stem = name.strip_suffix(".png").unwrap_or(name);
-    (2..).map(|n| dir.join(format!("{stem} ({n}).png"))).find(|p| !p.exists()).unwrap_or(first)
+    (1..1000).find_map(|n| {
+        let p = if n == 1 { dir.join(name) } else { dir.join(format!("{stem} ({n}).png")) };
+        std::fs::OpenOptions::new().write(true).create_new(true).open(&p).ok().map(|_| p)
+    })
 }
 
 /// Публикует превью поколения `gen`, если оно новее уже опубликованного. `false` — опоздало.
@@ -176,8 +178,11 @@ fn prepare_shot(w: u32, h: u32, px: Vec<u8>) {
     let spawned = std::thread::Builder::new().name("island-shot".into()).spawn(move || {
         let dir = shot_dir();
         let _ = std::fs::create_dir_all(&dir);
-        // Своё имя у каждого снимка: файл показанного сейчас превью не трогаем.
-        let path = unique_path(&dir, &name);
+        // Своё имя у каждого снимка: файл показанного сейчас превью и соседних потоков не трогаем.
+        let Some(path) = reserve_path(&dir, &name) else {
+            log::error("скриншот: не удалось создать файл во временной папке");
+            return;
+        };
         // SAFETY: WIC в этом потоке; `px` — w×h×4 байт из разбора DIB.
         let ok = unsafe {
             let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
@@ -185,6 +190,7 @@ fn prepare_shot(w: u32, h: u32, px: Vec<u8>) {
         };
         if !ok {
             log::error("скриншот: не удалось сохранить PNG во временную папку");
+            let _ = std::fs::remove_file(&path);
             return;
         }
         let (tw, th) = thumb_size(w, h, THUMB_MAX);
@@ -341,8 +347,14 @@ impl App {
             let _ = std::fs::remove_file(&shot.path);
             return false;
         }
-        // Новое превью заменяет старое: прошлые временные файлы больше не нужны.
-        clean_shots(Some(&shot.path));
+        // Новое превью заменяет старое: тост сменился (файл неоткрытого превью уходит), а файл
+        // прошлого превью, если его открывали или перетаскивали, больше не нужен. Удаляем только его —
+        // файлы потоков, которые ещё не опубликовали снимок, остаются.
+        self.before_toast(Toast::Shot);
+        if let Some(old) = self.tools.shot_current.take().filter(|p| *p != shot.path) {
+            let _ = std::fs::remove_file(old);
+        }
+        self.tools.shot_current = Some(shot.path.clone());
         self.tools.shot_saved = None;
         self.tools.shot_press = None;
         self.tools.shot_keep = false;
@@ -395,12 +407,26 @@ impl App {
     }
 
     /// Превью скриншота закрывается: временный файл удаляется, если его не открыли и не перетащили
-    /// (сохранённые копии к этому моменту уже сделаны). Вызывается из `dismiss_toast`.
+    /// (сохранённые копии к этому моменту уже сделаны). Вызывается из `dismiss_toast` и `before_toast`.
     pub(crate) fn discard_shot_file(&mut self) {
-        if let Some(s) = self.live.shot() {
-            if !self.tools.shot_keep {
-                let _ = std::fs::remove_file(&s.path);
+        let Some(path) = self.live.shot().map(|s| s.path.clone()) else { return };
+        if !self.tools.shot_keep {
+            let _ = std::fs::remove_file(&path);
+            if self.tools.shot_current.as_ref() == Some(&path) {
+                self.tools.shot_current = None;
             }
+        }
+    }
+
+    /// Вызывается прямо перед тем, как на месте текущего тоста появится `next`: превью скриншота,
+    /// сменённое другим тостом, удаляет свой временный файл, а пипетка, чей тост сменился, сразу
+    /// снимает хуки — чтобы следующий клик достался новому тосту или окну под курсором.
+    pub(crate) unsafe fn before_toast(&mut self, next: Toast) {
+        if !matches!(next, Toast::Shot) {
+            self.discard_shot_file();
+        }
+        if !matches!(next, Toast::Picker { .. }) && picker_active() {
+            self.stop_picker_hooks();
         }
     }
 
@@ -582,6 +608,7 @@ impl App {
         if self.stripped() {
             return false;
         }
+        self.before_toast(t);
         self.live.show_headset(name, percent);
         SetTimer(Some(self.hwnd), TOAST_TIMER, t.lifetime().as_millis() as u32, None);
         self.retarget();
@@ -631,13 +658,14 @@ mod tests {
     }
 
     #[test]
-    fn unique_path_adds_counter_when_taken() {
+    fn reserve_path_never_hands_out_the_same_name_twice() {
         let dir = std::env::temp_dir().join(format!("island-test-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
-        let first = unique_path(&dir, "Скриншот 1.png");
+        // Без записи в файл между вызовами: имя занято уже самим резервированием.
+        let first = reserve_path(&dir, "Скриншот 1.png").unwrap();
+        let second = reserve_path(&dir, "Скриншот 1.png").unwrap();
         assert_eq!(first, dir.join("Скриншот 1.png"));
-        std::fs::write(&first, b"x").unwrap();
-        assert_eq!(unique_path(&dir, "Скриншот 1.png"), dir.join("Скриншот 1 (2).png"));
+        assert_eq!(second, dir.join("Скриншот 1 (2).png"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
